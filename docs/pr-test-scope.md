@@ -705,6 +705,36 @@ Tests: `tests/tools/test_scope_shadow.py` (`OrderRuleTests`, `OrderRecordTests`,
 `OrderReportTests`), `tests/tools/test_pr_test_scope.py` (`BoundTests`),
 `tests/actions/test_repository_verification_receipt_report.py`.
 
+## Amendment 2027-01-01: six public repositories test on their pull requests
+
+l9-assurance, l9-ci-debt-lsp, l9-harness, l9-node-template, l9-observability-core and l9-pr-repair
+get the entry of 2026-12-29 (next section). l9-node-template was `off` since 2026-12-18, because it
+declares a budget; its `test-fast` is its whole suite and takes 10 s.
+
+All six declare `make-v2` and `test_roots: tests/**`. Whole suite: Core's nightly run 53124463136,
+setup included, each green. The rest was measured on 2027-01-01 on four cores, in a local run of
+Core's own runner with the entry on.
+
+| Repository | Whole suite | `test-fast`, unscoped | Its last 12 merges |
+|---|---|---|---|
+| l9-assurance | 30 s | 3.7 s | 8 scoped, 4 unclear |
+| l9-ci-debt-lsp | 90 s | 51 s | 10 scoped (1 to 20 files), 2 none |
+| l9-harness | 16 s | 9 s | 12 scoped (3 to 15) |
+| l9-node-template | 12 s | 10 s | 6 scoped, 6 unclear |
+| l9-observability-core | 17 s | 1.2 s | 4 scoped, 8 unclear |
+| l9-pr-repair | 18 s | 5 s | 8 scoped (1 to 20), 4 unclear |
+
+"Unclear" runs the repository's `test-fast`. In each repository a broken test in an existing file
+and a broken new test file turned the check red; five of the six broken files lie outside
+`test-fast`. No changed test file was left out of a selection.
+
+**Duplicates.** Four of them run some tests on a pull request into `main` themselves: l9-harness
+(two workflows), l9-observability-core (its `test-fast` files), l9-pr-repair (`test-fast`) and
+l9-assurance (`tests/cross_repo`). No workflow is removed here.
+
+Undo: remove the five new entries and set l9-node-template back to `off`. Tests:
+as in the next section.
+
 ## Amendment 2026-12-29: three more repositories test on their pull requests (AGENTS.md §104)
 
 l9-ci-debt-resolver, l9-ci-debt-intelligence and l9-deploy carry `mode: on`,

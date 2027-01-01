@@ -1498,6 +1498,13 @@ class ShippedPolicyTests(unittest.TestCase):
         # requests under the ceiling, with the relaxed selection still in shadow.
         ceilinged = {
             "Quantum-L9/l9-ci-debt-intelligence",
+            # 2027-01-01: six public repositories, the same entry.
+            "Quantum-L9/l9-assurance",
+            "Quantum-L9/l9-ci-debt-lsp",
+            "Quantum-L9/l9-harness",
+            "Quantum-L9/l9-node-template",
+            "Quantum-L9/l9-observability-core",
+            "Quantum-L9/l9-pr-repair",
             "Quantum-L9/l9-ci-debt-resolver",
             "Quantum-L9/l9-deploy",
         }
@@ -1548,15 +1555,20 @@ class ShippedPolicyTests(unittest.TestCase):
                 # No pytest file, so no ``full_suite``: a pull request runs it whole.
                 "Quantum-L9/SEO-Bot": {"mode": "on", "test_phase": "pull_request"},
                 "Quantum-L9/SplitWisely.ai": {"mode": "off"},
+                "Quantum-L9/l9-assurance": ceilinged,
                 "Quantum-L9/l9-ci-core": {"mode": "on"},
                 "Quantum-L9/l9-ci-debt-intelligence": ceilinged,
+                "Quantum-L9/l9-ci-debt-lsp": ceilinged,
                 "Quantum-L9/l9-ci-debt-resolver": ceilinged,
                 "Quantum-L9/l9-ci-sdk": scoped,
                 "Quantum-L9/l9-command-center": prepared,
                 "Quantum-L9/l9-constellation-ingest": {"mode": "off"},
                 "Quantum-L9/l9-constellation-topology": {"mode": "off"},
                 "Quantum-L9/l9-deploy": ceilinged,
-                "Quantum-L9/l9-node-template": {"mode": "off"},
+                "Quantum-L9/l9-harness": ceilinged,
+                "Quantum-L9/l9-node-template": ceilinged,
+                "Quantum-L9/l9-observability-core": ceilinged,
+                "Quantum-L9/l9-pr-repair": ceilinged,
                 "Quantum-L9/l9-semantic-compiler-engine": scoped,
                 "Quantum-L9/l9-state": prepared,
             },
