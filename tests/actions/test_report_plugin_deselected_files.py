@@ -106,9 +106,7 @@ class ArgumentTests(SuiteCase):
             option=option,
             rootpath=self.root,
             invocation_params=types.SimpleNamespace(dir=self.root),
-            pluginmanager=types.SimpleNamespace(
-                hasplugin=lambda _name: False, register=lambda _plugin, _name: None
-            ),
+            pluginmanager=types.SimpleNamespace(hasplugin=lambda _name: False),
         )
         owner = changes.pop("owner", None)
         running = changes.pop("pytest", types.SimpleNamespace(version_tuple=(9, 0, 0)))

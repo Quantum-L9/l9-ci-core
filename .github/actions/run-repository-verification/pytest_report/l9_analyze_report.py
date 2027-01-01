@@ -28,10 +28,8 @@ Lines (schema ``l9.analyze-pytest-session/v2``; v1 lacked ``items`` and
     A pytest-xdist worker: ``selected`` and ``deselected`` only (the controller
     receives every test report and counts outcomes once).
 
-The line is written first of all when the session finishes, before any plugin's shutdown
-and before pytest-xdist tears its workers down: a process that dies there has already said
-what its tests did, with the exit status pytest had decided. A plugin that changes the exit
-status later in the same hook is not in it.
+Under pytest-xdist the line is written before the workers are torn down: a process that
+dies there has already said what its tests did.
 A session also keeps an empty file beside the report from its start to its end:
 ``<report>.<pid>.open`` until its line is written, then ``<report>.<pid>.ending``. One
 that is left names a session that never ended: with ``.open`` what ran is unknown, with
@@ -476,8 +474,6 @@ def pytest_configure(config: Any) -> None:
     root = getattr(config, "rootpath", None) or getattr(config, "rootdir", None)
     _RECORDER.rootdir = None if root is None else str(root)
     manager = config.pluginmanager
-    if not manager.hasplugin("l9_analyze_report_line"):
-        manager.register(_LineFirst(), "l9_analyze_report_line")
     if manager.hasplugin("xdist") and not manager.hasplugin("l9_analyze_report_xdist"):
         manager.register(_XdistHooks(), "l9_analyze_report_xdist")
 
@@ -528,24 +524,20 @@ def pytest_sessionfinish(exitstatus: Any) -> None:
         export.write()
 
 
-class _LineFirst:
-    """Writes the session's line before any other plugin's ``pytest_sessionfinish``."""
-
-    @_first
-    def pytest_sessionfinish(self, exitstatus: Any) -> None:
-        # xdist waits for its workers in this hook, and any plugin can hang in it: a
-        # phase stopped at its ceiling can be killed there. Say first what the tests did.
-        if _RECORDER is not None:
-            _RECORDER.write(exitstatus)
-
-
 class _XdistHooks:
-    """The hook a session needs beside pytest-xdist, registered only when it is loaded.
+    """The hooks a session needs beside pytest-xdist, registered only when it is loaded.
 
     ``pytest_xdist_node_collection_finished`` exists only with xdist installed, so it
     cannot be a plain module hook; registering it in ``pytest_configure`` needs no
     import of pytest.
     """
+
+    @_first
+    def pytest_sessionfinish(self, exitstatus: Any) -> None:
+        # xdist waits for its workers in this hook, and a phase stopped at its
+        # ceiling can be killed while it does: say first what the tests did.
+        if _RECORDER is not None:
+            _RECORDER.write(exitstatus)
 
     def pytest_xdist_node_collection_finished(self, node: Any, ids: Any) -> None:
         if _RECORDER is None or _RECORDER.role != "session":

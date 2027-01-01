@@ -32,8 +32,8 @@ env block, so a log is not a single unambiguous record.
        tests count neither as `collected` nor as `deselected`
        (`docs/pr-test-scope.md`, 2026-12-31).
      - Under pytest-xdist each worker records its deselection. The session line is
-       written before xdist ends its workers and before any other plugin's shutdown
-       (2026-12-31), so a process killed there has already said what its tests did.
+       written before xdist ends its workers (2026-12-31), so a process killed while it
+       waits for them has already said what its tests did.
      - `stopped` says what ended a run early: `interrupt`, `exit` (`pytest.exit`),
        `collection` (collection errors) or `limit` (`--maxfail`, `-x`). pytest's own
        message is never copied.
