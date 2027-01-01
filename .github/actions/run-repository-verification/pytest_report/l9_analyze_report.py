@@ -70,13 +70,20 @@ exit status or a coverage threshold, and any error writing it is swallowed.
   measured (its tests run in the workers), so nothing is written rather than a
   report that reads as almost nothing covered.
 
-Named files the scope deselects (docs/pr-test-scope.md, 2026-12-31). This is the one
-thing here that changes what pytest does. A consumer's command can name test files that
+Named files the scope deselects (docs/pr-test-scope.md, 2026-12-31). This and the order
+below are the two things here that change what pytest does. A consumer's command can name test files that
 Core's pull-request scope deselects whole. pytest never applies ``--ignore`` to a file its
 command names, so it imported each of them only to drop its tests. In the phase's own
 session and its xdist workers, those files leave the argument list before collection. The
 tests that run are the same. Without Core's argsfile in ``PYTEST_ADDOPTS``, or below
 pytest 9, nothing changes.
+
+Tests first (docs/pr-test-scope.md, 2027-01-01). ``L9_ANALYZE_TESTS_FIRST`` is a JSON list
+of absolute test files, which ``run.py`` sets for the always-run files and the test files a
+pull request changes. Their tests go to the front after collection, in that order; the
+others keep theirs. The argument order cannot do it: pytest 9 drops a file argument that a
+later folder argument covers, so the folder's place decides. pytest-xdist would start its
+larger groups before them, so that reordering is off for such a run (from 3.8 on).
 """
 
 from __future__ import annotations
@@ -97,6 +104,7 @@ PLUGIN_NAME = "l9_analyze_report"
 COVERAGE_ENV = "L9_ANALYZE_COVERAGE"
 FILE_SECONDS_SCHEMA = "l9.analyze-pytest-file-seconds/v1"
 FILE_SECONDS_ENV = "L9_ANALYZE_FILE_SECONDS"
+FIRST_ENV = "L9_ANALYZE_TESTS_FIRST"
 #: How the pull-request scope reaches pytest: an ``@argsfile`` of this name
 #: (tools/pr_test_scope.py ``ARGSFILE_NAME``) in this variable (run.py ``TEST_SCOPE_ENV``).
 SCOPE_ENV = "PYTEST_ADDOPTS"
@@ -115,14 +123,28 @@ STOPPED = ("interrupt", "exit", "collection", "limit")
 PYTEST_COV_PLUGIN = "_cov"
 
 
-def _first(function: Any) -> Any:
-    """``function`` as a hook that runs before every other plugin's."""
+def _hook(**options: bool) -> Any:
+    """A hook marked with pluggy's ``options``."""
 
     try:
         pluggy = importlib.import_module("pluggy")
     except ImportError:  # imported outside pytest, by Core's own tests
-        return function
-    return pluggy.HookimplMarker("pytest")(tryfirst=True)(function)
+        return lambda function: function
+    return pluggy.HookimplMarker("pytest")(**options)
+
+
+def _tests_first(config: Any) -> list[str]:
+    """The files whose tests run before every other, for this session and its workers."""
+
+    try:
+        files = json.loads(os.environ.get(FIRST_ENV) or "[]")
+    except ValueError:
+        return []
+    if not isinstance(files, list) or not files:
+        return []
+    if hasattr(getattr(config, "option", None), "loadscopereorder"):
+        config.option.loadscopereorder = False
+    return [os.path.realpath(str(path)) for path in files]
 
 
 def _forget_plugin(config: Any) -> None:
@@ -206,6 +228,7 @@ class _Recorder:
         self.xdist = False
         self.rootdir: str | None = None
         self.items: set[str] = set()
+        self.first: list[str] = []
         self.results: dict[str, str] = {}
         self.run: Any = None
         self.interrupt: str | None = None
@@ -465,6 +488,7 @@ def pytest_configure(config: Any) -> None:
     if workerinput is not None:
         _RECORDER = _Recorder(path, "worker", str(workerinput.get("testrunuid") or ""))
         _drop_deselected_files(config)  # a worker parses the command line itself
+        _RECORDER.first = _tests_first(config)
         return
     owner = os.environ.get(OWNER_ENV, "").strip()
     if owner and owner != str(os.getpid()):
@@ -472,6 +496,7 @@ def pytest_configure(config: Any) -> None:
     os.environ[OWNER_ENV] = str(os.getpid())
     _RECORDER = _Recorder(path, "session", None)
     _drop_deselected_files(config)
+    _RECORDER.first = _tests_first(config)
     root = getattr(config, "rootpath", None) or getattr(config, "rootdir", None)
     _RECORDER.rootdir = None if root is None else str(root)
     manager = config.pluginmanager
@@ -487,6 +512,19 @@ def pytest_sessionstart(session: Any) -> None:
 def pytest_deselected(items: Any) -> None:
     if _RECORDER is not None:
         _RECORDER.deselected += len(items)
+
+
+@_hook(trylast=True)  # after pytest's own fixture order and the repository's hooks
+def pytest_collection_modifyitems(items: Any) -> None:
+    if _RECORDER is None or not _RECORDER.first:
+        return
+    place = {path: number for number, path in enumerate(_RECORDER.first)}
+    last = len(place)
+    items.sort(
+        key=lambda item: place.get(
+            os.path.realpath(str(getattr(item, "path", ""))), last
+        )
+    )
 
 
 def pytest_collection_finish(session: Any) -> None:
@@ -533,7 +571,7 @@ class _XdistHooks:
     import of pytest.
     """
 
-    @_first
+    @_hook(tryfirst=True)
     def pytest_sessionfinish(self, exitstatus: Any) -> None:
         # xdist waits for its workers in this hook, and a phase stopped at its
         # ceiling can be killed while it does: say first what the tests did.

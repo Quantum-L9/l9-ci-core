@@ -9,7 +9,10 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import subprocess
+import sys
 import tempfile
+import types
 import unittest
 import unittest.mock
 from pathlib import Path
@@ -257,6 +260,21 @@ class ChangedTestsTests(quick.PullRequestCase):
         self.assertTrue(str(seen[1]).endswith(runner.file_seconds_file("test-fast")))
         self.assertNotIn(runner.FILE_SECONDS_ENV, os.environ)
 
+    def test_the_plugin_is_told_the_files_in_order(self) -> None:
+        self.base = self.commit({quick.LIST: quick.listed(GUARD)})
+        seen: list[str | None] = []
+        real = runner.run_phase
+
+        def run(phase: str, *args: Any, **kwargs: Any) -> None:
+            seen.append(os.environ.get(runner.TESTS_FIRST_ENV))
+            real(phase, *args, **kwargs)
+
+        with unittest.mock.patch.object(runner, "run_phase", run):
+            self.check(BOTH)
+        named = [str(self.root.resolve() / path) for path in (GUARD, FREE)]
+        self.assertEqual([None, None, None, json.dumps(named)], seen)
+        self.assertNotIn(runner.TESTS_FIRST_ENV, os.environ)
+
     def test_no_report_of_an_earlier_run_is_read(self) -> None:
         directory = self.temp / runner.ANALYZE_REPORT_DIR
         directory.mkdir()
@@ -266,15 +284,42 @@ class ChangedTestsTests(quick.PullRequestCase):
         self.assertFalse(stale.exists())
 
 
-class SecondsTests(unittest.TestCase):
+def _load_plugin() -> Any:
+    path = runner.REPORT_PLUGIN_DIR / f"{runner.REPORT_PLUGIN}.py"
+    spec = importlib.util.spec_from_file_location("l9_report_first", path)
+    assert spec is not None and spec.loader is not None
+    plugin = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(plugin)
+    return plugin
+
+
+class PluginTests(unittest.TestCase):
+    def test_xdist_s_own_reordering_is_off_only_for_such_a_run(self) -> None:
+        plugin = _load_plugin()
+        for value, files, reorder in (
+            (json.dumps([f"/x/{FREE}"]), [f"/x/{FREE}"], False),
+            ("[]", [], True),
+            ("", [], True),
+            ("{", [], True),
+            ('"x"', [], True),
+        ):
+            option = types.SimpleNamespace(loadscopereorder=True)
+            with (
+                self.subTest(value=value),
+                unittest.mock.patch.dict(os.environ, {runner.TESTS_FIRST_ENV: value}),
+            ):
+                config = types.SimpleNamespace(option=option)
+                self.assertEqual(files, plugin._tests_first(config))
+                self.assertEqual(reorder, option.loadscopereorder)
+                # A pytest-xdist before 3.8, or none, has no such option.
+                bare = types.SimpleNamespace(option=types.SimpleNamespace())
+                self.assertEqual(files, plugin._tests_first(bare))
+                self.assertFalse(hasattr(bare.option, "loadscopereorder"))
+
     def test_a_stopped_xdist_session_has_written_them_before_its_workers_end(
         self,
     ) -> None:
-        path = runner.REPORT_PLUGIN_DIR / f"{runner.REPORT_PLUGIN}.py"
-        spec = importlib.util.spec_from_file_location("l9_report_seconds", path)
-        assert spec is not None and spec.loader is not None
-        plugin = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(plugin)
+        plugin = _load_plugin()
         with tempfile.TemporaryDirectory() as directory:
             seconds = Path(directory, "seconds.jsonl")
             named = {runner.FILE_SECONDS_ENV: str(seconds)}
@@ -287,6 +332,67 @@ class SecondsTests(unittest.TestCase):
                 self.assertEqual({FREE: 1.5}, json.loads(line)["files"])
                 plugin.pytest_sessionfinish(2)
             self.assertEqual(1, len(seconds.read_text(encoding="utf-8").splitlines()))
+
+
+class RealPytestTests(unittest.TestCase):
+    """The order on real pytest, whose own command names the folders after the files."""
+
+    HAS_XDIST = importlib.util.find_spec("xdist") is not None
+    PLAIN = "def test_a():\n    pass\n\n\ndef test_b():\n    pass\n"
+    GROUP = (
+        "import pytest\n\npytestmark = pytest.mark.xdist_group('g')\n\n\n"
+        "@pytest.mark.parametrize('n', range(5))\ndef test_g(n):\n    pass\n"
+    )
+
+    def order(self, first: list[str], *args: str) -> list[str]:
+        """The test files in the order their first test ran, one worker at most."""
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            files = {"a/test_1.py": self.GROUP, "a/test_2.py": self.PLAIN}
+            files |= {"z/test_3.py": self.PLAIN, "z/test_4.py": self.PLAIN}
+            for name, text in files.items():
+                (root / name).parent.mkdir(exist_ok=True)
+                (root / name).write_text(text, encoding="utf-8")
+            (root / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
+            env = {**os.environ, "PYTHONPATH": str(runner.REPORT_PLUGIN_DIR)}
+            for name in ("PYTEST_XDIST_WORKER", "L9_ANALYZE_REPORT_OWNER"):
+                env.pop(name, None)
+            env["PYTEST_PLUGINS"] = runner.REPORT_PLUGIN
+            env[runner.REPORT_ENV] = str(root / "report.jsonl")
+            env["PYTEST_ADDOPTS"] = " ".join(first)
+            named = [str(root / path) for path in first]
+            env[runner.TESTS_FIRST_ENV] = json.dumps(named)
+            command = [sys.executable, "-m", "pytest", "-v", "-p", "no:cacheprovider"]
+            done = subprocess.run(
+                [*command, *args, "a", "z"],
+                cwd=root, env=env, capture_output=True, text=True, check=False,
+            )  # fmt: skip
+            self.assertEqual(0, done.returncode, done.stdout + done.stderr)
+            ran = [
+                word.split("::")[0]
+                for line in done.stdout.splitlines()
+                if "PASSED" in line
+                for word in line.split()
+                if "::" in word
+            ]
+            self.assertEqual(11, len(ran), done.stdout)
+            return list(dict.fromkeys(ran))
+
+    def test_they_run_first_although_the_folders_cover_them(self) -> None:
+        plain = ["a/test_1.py", "a/test_2.py", "z/test_3.py", "z/test_4.py"]
+        self.assertEqual(plain, self.order([]))
+        self.assertEqual(
+            ["z/test_4.py", "a/test_2.py", "a/test_1.py", "z/test_3.py"],
+            self.order(["z/test_4.py", "a/test_2.py"]),
+        )
+
+    @unittest.skipUnless(HAS_XDIST, "pytest-xdist is not installed")
+    def test_a_larger_group_of_another_file_does_not_start_before_them(self) -> None:
+        self.assertEqual(
+            ["z/test_4.py", "a/test_1.py", "a/test_2.py", "z/test_3.py"],
+            self.order(["z/test_4.py"], "-n1", "--dist=loadgroup"),
+        )
 
 
 if __name__ == "__main__":

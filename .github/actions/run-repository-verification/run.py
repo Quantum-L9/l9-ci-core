@@ -1214,6 +1214,8 @@ REPORT_ENV = "L9_ANALYZE_REPORT"
 #: for the test-order shadow (docs/pr-test-scope.md, 2026-12-29). On a pull request
 #: that changes tests: how long a cut one needs (:func:`_unproven_changed_tests`).
 FILE_SECONDS_ENV = "L9_ANALYZE_FILE_SECONDS"
+#: The test files whose tests run before every other, for the report plugin.
+TESTS_FIRST_ENV = "L9_ANALYZE_TESTS_FIRST"
 PLUGINS_ENV = "PYTEST_PLUGINS"
 # CORE-COV (docs/campaigns/cg-drain-12-16/lanes/CORE-COV.md): the final test
 # phase of a repository that uses pytest-cov writes Cobertura XML from that same
@@ -2034,8 +2036,19 @@ def run_reported_test_phase(
         if record.get("changed_tests") and directory is not None
         else contextlib.nullcontext()
     )
+    ahead = [
+        str((workspace / path).resolve())
+        for key in ("always_run", "changed_tests")
+        if isinstance(paths := record.get(key), list)
+        for path in paths
+    ]
+    ordered = (
+        _phase_environment(TESTS_FIRST_ENV, json.dumps(ahead))
+        if ahead
+        else contextlib.nullcontext()
+    )
     try:
-        with timed, _coverage_environment(workspace):
+        with timed, ordered, _coverage_environment(workspace):
             run_reported_phase(phase, run, record, workspace)
         if (scope[0] == "none" or record.get("action") == "nightly") and record.get(
             "phase_status"
@@ -3325,6 +3338,8 @@ def run_v2(workspace: Path, facade: str = "make-v1", budget: int | None = None) 
     os.environ.pop(COVERAGE_ENV, None)
     # And L9_ANALYZE_FILE_SECONDS: only _report_environment sets it.
     os.environ.pop(FILE_SECONDS_ENV, None)
+    # And L9_ANALYZE_TESTS_FIRST: only the final test phase sets it.
+    os.environ.pop(TESTS_FIRST_ENV, None)
     event_name = os.environ.get("GITHUB_EVENT_NAME", "").strip()
     repository = os.environ.get("L9_REPOSITORY_IDENTITY", "").strip()
     bounded = None if budget is None else budgeted_phase(facade, event_name, repository)

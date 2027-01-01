@@ -925,7 +925,10 @@ the check was green.
 
 - **Order.** The selector (`--changed-first`) puts the test files the change touches right after the
   always-run ones and before every test the change only reaches. Nothing else about the selection
-  changes, and the limit stays.
+  changes, and the limit stays. Core's report plugin then puts those tests first after collection
+  (`L9_ANALYZE_TESTS_FIRST`), because the argument order does not decide: since 9.0 pytest drops a
+  file argument that a later folder argument covers, and a command such as Cursor-Governance's
+  names folders. So until now the always-run files were not first there either.
 - **A cut one is red.** When the stop leaves a test of a changed file without a result, or no session
   says which tests the file holds, the check fails and names the file. It did not finish, so it is
   not passed, and the nightly's answer would come after the merge.
@@ -941,8 +944,9 @@ the check was green.
 The repositories on 2027-01-01: Cursor-Governance, l9-ci-debt-intelligence, l9-ci-debt-resolver,
 l9-ci-sdk, l9-deploy and l9-semantic-compiler-engine; each other one from the day its entry is on.
 
-**Limits.** Under pytest-xdist the order is a start order: workers run side by side, and xdist starts
-its larger groups first. So "first" is a good chance, not a promise; the red check is the promise. A
+**Limits.** Under pytest-xdist the order is a start order, since workers run side by side. xdist
+starts its larger groups first; from 3.8 on, that is off for a run with such tests. What the command
+runs before the selection (Cursor-Governance's quick set) still comes before them. A
 change whose selection could not be made at all runs the repository's own `test-fast`, and then no
 changed file is known or named.
 
@@ -950,5 +954,5 @@ changed file is known or named.
 when the binding engine advances its action pin.
 
 Readers: `tools/pr_test_scope.py` `with_changed_first`; `run.py` `_unproven_changed_tests`,
-`_time_needed`. The scope record holds `changed_tests`, `changed_tests_left` and
+`_time_needed`; `l9_analyze_report.py` `pytest_collection_modifyitems`. The scope record holds `changed_tests`, `changed_tests_left` and
 `changed_tests_unfinished`. Tests: `tests/actions/test_pr_changed_tests_first.py`.
