@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import subprocess
 import unittest
 import unittest.mock
 from typing import Any
@@ -152,6 +153,31 @@ class UnrunScriptTests(quick.PullRequestCase):
             said = runner._unrun_script_tests(record, "test-fast", self.root)
             self.assertEqual(entry is RED, "could not read which test files" in said)
             self.assertIn("could not read", self.summary.read_text())
+
+    def test_a_name_that_is_not_utf_8_makes_the_change_unreadable(self) -> None:
+        # Any changed file will do; it need not be a test (audit UNRUN-TESTS-F1).
+        os.close(os.open(os.fsencode(self.root) + b"/caf\xe9.txt", os.O_CREAT, 0o644))
+        self.check({LISTED: MORE})
+        self.assertIn(
+            "::notice title=Repository verification::Core could", self.printed
+        )
+        record = self.record()
+        self.assertEqual("pass", record["phase_status"])
+        self.assertIsNone(record["changed_script_tests"])
+        self.set_entry(RED)
+        self.assertIn("could not read which test files", self.refused({LISTED: PASSES}))
+
+    def test_a_git_that_does_not_run_makes_it_unreadable_too(self) -> None:
+        for error in (OSError("no git"), subprocess.TimeoutExpired(["git"], 1)):
+            record: dict[str, Any] = {}
+            with unittest.mock.patch.object(
+                runner, "_run_contract_probe", side_effect=error
+            ):
+                runner._plan_script_tests(
+                    self.root, quick.REPOSITORY, self.base, record
+                )
+            self.assertIsNone(record["changed_script_tests"])
+            self.assertEqual("named", record[KEY])
 
     def test_a_pytest_repository_keeps_its_own_rule(self) -> None:
         record: dict[str, Any] = {}

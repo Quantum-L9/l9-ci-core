@@ -1938,17 +1938,21 @@ def _plan_script_tests(
         ),
         "named",
     )
-    found = _run_contract_probe(
-        ["git", "-C", str(workspace), "diff", "--name-only", "-z", "--no-renames",
-         "--diff-filter=d", f"{base}...HEAD"],
-        capture_output=True,
-        text=True,
-        check=False,
-    )  # fmt: skip
-    if not base or found.returncode != 0:
-        record["changed_script_tests"] = None
+    record["changed_script_tests"] = None
+    if not base:
         return
-    changed = [path for path in found.stdout.split("\0") if _SCRIPT_TEST.search(path)]
+    try:
+        # A name that is not UTF-8, or a git that does not run, leaves the change unreadable.
+        printed = _run_contract_probe(
+            ["git", "-C", str(workspace), "diff", "--name-only", "-z", "--no-renames",
+             "--diff-filter=d", f"{base}...HEAD"],
+            capture_output=True,
+            check=True,
+            timeout=TEST_SCOPE_TIMEOUT_SECONDS,
+        ).stdout.decode("utf-8")  # fmt: skip
+    except (OSError, subprocess.SubprocessError, UnicodeDecodeError):
+        return
+    changed = [path for path in printed.split("\0") if _SCRIPT_TEST.search(path)]
     declared = exclusions_in(CORE_PR_CLASSES.read_text(encoding="utf-8"), repository)[0]
     folders = tuple(
         glob.removesuffix("**")

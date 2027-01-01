@@ -978,6 +978,8 @@ outside that command stayed green without a word. Now, on a pull request whose t
 - **Said, still green:** a notice and a line in the summary name the files. This is the default.
 - **Red:** with `"unrun_changed_tests": "red"` in the repository's entry, the check fails and names
   them. Any other value than `named` or `red` is refused, by the runner and the judge.
+- **A change Core cannot read** (a file name that is not UTF-8, a git that fails) is said in a notice,
+  and is red only with the switch.
 - **A declared exclusion** (a folder in `test_exclusions`) is named on its own and never red.
 
 Replay of the last 30 merges of each, on 2027-01-01: how many would be red with the switch.
