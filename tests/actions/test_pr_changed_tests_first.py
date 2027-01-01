@@ -454,6 +454,42 @@ class PluginTests(unittest.TestCase):
                 self.assertEqual(files, plugin._tests_first(bare))
                 self.assertFalse(hasattr(bare.option, "loadscopereorder"))
 
+    def test_the_command_s_own_arguments_are_what_pytest_took_as_tests(self) -> None:
+        plugin = _load_plugin()
+        config = types.SimpleNamespace(
+            args=["tests/a.py::test_x[1]", "tests/fast", "/x/added.py"],
+            invocation_params=types.SimpleNamespace(
+                dir="/x",
+                args=("-c", "tests", "tests/a.py::test_x[1]", "tests/fast", "-q"),
+            ),
+        )
+        # Not ``tests``, an option's value, and not the file only the scope added.
+        self.assertEqual(
+            ["/x/tests/a.py", "/x/tests/fast"], plugin._own_arguments(config)
+        )
+        self.assertEqual([], plugin._own_arguments(types.SimpleNamespace()))
+
+    def test_the_order_is_changed_then_own_then_the_rest(self) -> None:
+        plugin = _load_plugin()
+        names = ("/x/fastest/c.py", "/x/fast/b.py", "/x/z.py", "/x/fast/a.py")
+
+        def ordered(first: list[str], own: list[str]) -> list[str]:
+            items = [types.SimpleNamespace(path=name) for name in names]
+            recorder = types.SimpleNamespace(first=first, own=own)
+            with unittest.mock.patch.object(plugin, "_RECORDER", recorder):
+                plugin.pytest_collection_modifyitems(items)
+            return [item.path for item in items]
+
+        self.assertEqual(list(names), ordered([], []))
+        self.assertEqual(
+            ["/x/fast/b.py", "/x/fast/a.py", "/x/fastest/c.py", "/x/z.py"],
+            ordered([], ["/x/fast"]),
+        )
+        self.assertEqual(
+            ["/x/z.py", "/x/fast/b.py", "/x/fast/a.py", "/x/fastest/c.py"],
+            ordered(["/x/z.py"], ["/x/fast"]),
+        )
+
     def test_a_stopped_xdist_session_has_written_them_before_its_workers_end(
         self,
     ) -> None:
