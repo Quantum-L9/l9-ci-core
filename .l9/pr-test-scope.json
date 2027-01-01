@@ -20,6 +20,10 @@
 			"full_suite": "nightly",
 			"test_phase": "pull_request"
 		},
+		"Quantum-L9/SEO-Bot": {
+			"mode": "on",
+			"test_phase": "pull_request"
+		},
 		"Quantum-L9/SplitWisely.ai": {
 			"mode": "off"
 		},
