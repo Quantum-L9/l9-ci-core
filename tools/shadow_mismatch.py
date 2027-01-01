@@ -226,11 +226,13 @@ VERIFICATION_LINE = re.compile(r"repository verification: (?P<result>[A-Z_]+)")
 #: (tools/pr_class.py ``rules_digest``); absent before DOC-CLASS.
 RULES_TOKEN = re.compile(r" rules=(?P<rules>[0-9a-f]{64})(?: |$)")
 #: org-ci "Enforce repository verification" under RECEIPT-REUSE (AGENTS.md
-#: §76): printed only when the reuse step proved a source run that passed this
-#: exact tree and verification was therefore skipped, never when it ran.
+#: §76): printed only when the reuse step proved a source run on this exact tree and
+#: verification was therefore skipped, never when it ran. The words are
+#: tools/receipt_reuse.py ``reuse_statement``.
 REUSED_LINE = re.compile(
-    r"Repository verification: reused \(run (?P<source>\d+) passed this exact "
-    r"tree; receipt sha256:[0-9a-f]{64}\)"
+    r"Repository verification: reused \(run (?P<source>\d+) (?:passed|verified) "
+    r"this exact tree(?: without its tests, which the nightly runs)?; "
+    r"receipt sha256:[0-9a-f]{64}\)"
 )
 #: The CodeQL job's verdict line (org-ci "Judge CodeQL results"), in each shape
 #: it has printed: "N new result(s)" before #422; "N result(s) on the changed

@@ -544,8 +544,10 @@ def check_receipt(
 
 def _only_tests_deferred(receipt: Mapping[str, Any]) -> bool:
     """Whether the one thing keeping ``receipt`` from ``pass`` is the test phase
-    Core left to its nightly: every obligation about those tests is unknown, not
-    failed, and every other obligation is satisfied."""
+    Core left to its nightly by declaration: every obligation about those tests is
+    unknown, not failed, and every other obligation is satisfied. A test phase that
+    began and was stopped at its ceiling is not that, though its scope record says
+    ``nightly`` too."""
 
     suite = receipt.get("selected_suite")
     if not isinstance(suite, dict) or suite.get("action") != "nightly":
@@ -553,14 +555,12 @@ def _only_tests_deferred(receipt: Mapping[str, Any]) -> bool:
     rows = receipt.get("obligations")
     if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
         return False
-    # Only the suite's own test phase may be unfinished. A `validate` stopped at
-    # its ceiling (docs/test-phase-nightly.md, 2026-12-29) is a second gap, and
-    # this rule admits the one. A valid receipt always lists its phases.
+    # A valid receipt lists every phase it began. A phase left to the nightly by
+    # declaration never began, so one that did not pass is a second gap: a `validate`
+    # or a test phase stopped at its ceiling (docs/test-phase-nightly.md).
     phases = receipt.get("phases")
     if any(
-        not isinstance(phase, dict)
-        or phase.get("status") != "pass"
-        and phase.get("phase") != suite.get("phase")
+        not isinstance(phase, dict) or phase.get("status") != "pass"
         for phase in (phases if isinstance(phases, list) else [])
     ):
         return False
@@ -573,6 +573,15 @@ def _only_tests_deferred(receipt: Mapping[str, Any]) -> bool:
         and tests == {"unknown"}
         and set(status.values()) == {"satisfied"}
     )
+
+
+def reuse_statement(tests_deferred: bool) -> str:
+    """What a reused run proved, in the words the log prints (``REUSED_LINE`` of
+    tools/shadow_mismatch.py reads them). Only a run whose tests ran says passed."""
+
+    if tests_deferred:
+        return "verified this exact tree without its tests, which the nightly runs"
+    return "passed this exact tree"
 
 
 def check_pass(
@@ -951,7 +960,9 @@ def decide(
         decision.update(
             {
                 "reused": True,
-                "reason": f"run {run.get('id')} verified this exact tree and passed",
+                "reason": f"run {run.get('id')} "
+                + reuse_statement(source.tests_deferred),
+                "tests_deferred": source.tests_deferred,
                 "source_run_id": run.get("id"),
                 "source_receipt_sha256": source.receipt_sha256,
             }
@@ -1207,6 +1218,11 @@ def _write_outputs(env: Mapping[str, str], decision: Mapping[str, Any]) -> None:
         "reason": " ".join(str(decision["reason"]).split()),
         "source-run-id": str(decision["source_run_id"] or ""),
         "source-receipt-sha256": str(decision["source_receipt_sha256"] or ""),
+        "statement": (
+            reuse_statement(decision.get("tests_deferred") is True)
+            if decision["reused"]
+            else ""
+        ),
         "delta-revision": str((decision.get("delta") or {}).get("prev_revision") or ""),
     }
     target = env.get("GITHUB_OUTPUT", "").strip()

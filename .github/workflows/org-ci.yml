@@ -2841,6 +2841,7 @@ jobs:
           RECEIPT_REUSED: ${{ steps.receipt_reuse.outputs.reused }}
           RECEIPT_REUSE_SOURCE: ${{ steps.receipt_reuse.outputs.source-run-id }}
           RECEIPT_REUSE_DIGEST: ${{ steps.receipt_reuse.outputs.source-receipt-sha256 }}
+          RECEIPT_REUSE_STATEMENT: ${{ steps.receipt_reuse.outputs.statement }}
         run: |
           set -euo pipefail
           # RECEIPT-REUSE (AGENTS.md §76): accepted only when the reuse step
@@ -2848,8 +2849,8 @@ jobs:
           # ran; a run that verified is judged below as before.
           if [ "${RECEIPT_REUSED:-}" = "true" ] && [ -n "${RECEIPT_REUSE_SOURCE:-}" ] \
             && [ "${REPOSITORY_VERIFY_OUTCOME:-}" = "skipped" ] && [ -z "${REPOSITORY_VERIFY_STATUS:-}" ]; then
-            echo "Repository verification: reused (run ${RECEIPT_REUSE_SOURCE} passed this exact tree; receipt sha256:${RECEIPT_REUSE_DIGEST})"
-            echo "- Repository verification: \`reused\` from run ${RECEIPT_REUSE_SOURCE} (receipt sha256:${RECEIPT_REUSE_DIGEST}; RECEIPT-REUSE)" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+            echo "Repository verification: reused (run ${RECEIPT_REUSE_SOURCE} ${RECEIPT_REUSE_STATEMENT:-verified this exact tree}; receipt sha256:${RECEIPT_REUSE_DIGEST})"
+            echo "- Repository verification: \`reused\` from run ${RECEIPT_REUSE_SOURCE}, which ${RECEIPT_REUSE_STATEMENT:-verified this exact tree} (receipt sha256:${RECEIPT_REUSE_DIGEST}; RECEIPT-REUSE)" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
             exit 0
           fi
           # CI-CLASS (AGENTS.md §59): the one status a lean docs run carries.
