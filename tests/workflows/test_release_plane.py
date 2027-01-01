@@ -117,9 +117,6 @@ CHANNEL_CONSUMERS = {
     ("Quantum-L9/Cognitive.Engine.Graphs", ".github/workflows/sonar.yml"): [
         ".github/actions/run-sonar"
     ],
-    ("Quantum-L9/Cognitive.Engine.Graphs", ".github/workflows/deep-plan.yml"): [
-        ".github/actions/checkout-external"
-    ],
     ("Quantum-L9/Enrichment.Inference.Engine", ".github/workflows/ci.yml"): [
         ".github/actions/install-consumer-ci"
     ],
@@ -312,8 +309,8 @@ class ReleasePlaneContractTests(unittest.TestCase):
                 {**proof, "workflow": ".github/workflows/ci.yml"},
             ],
             # MC-A487: the engines are admitted for their release workflow and
-            # its two surfaces only. CEG deep-plan.yml pins checkout-external
-            # and its CI pins install-consumer-ci; neither is admitted.
+            # its two surfaces only. Its CI pins install-consumer-ci, and a
+            # workflow may pin checkout-external; neither is admitted there.
             "engine widened to checkout-external": [
                 {
                     **engine,

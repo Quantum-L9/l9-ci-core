@@ -227,10 +227,6 @@ core_release:
         workflow: .github/workflows/sonar.yml
         permitted_surfaces:
           - .github/actions/run-sonar
-      - repository: Quantum-L9/Cognitive.Engine.Graphs
-        workflow: .github/workflows/deep-plan.yml
-        permitted_surfaces:
-          - .github/actions/checkout-external
       - repository: Quantum-L9/Enrichment.Inference.Engine
         workflow: .github/workflows/ci.yml
         permitted_surfaces:
