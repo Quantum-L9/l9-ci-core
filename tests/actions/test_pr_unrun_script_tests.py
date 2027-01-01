@@ -8,6 +8,7 @@ of its two test files, so what ran is what Core's own reporter wrote.
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import unittest
 import unittest.mock
@@ -36,11 +37,18 @@ class UnrunScriptTests(quick.PullRequestCase):
     def setUp(self) -> None:
         super().setUp()
         self.declare("node-test")
-        defaults = unittest.mock.patch.object(
-            runner.declared_test_runner, "__defaults__", (self.classes,)
-        )
-        defaults.start()
-        self.addCleanup(defaults.stop)
+        for patcher in (
+            unittest.mock.patch.object(
+                runner.declared_test_runner, "__defaults__", (self.classes,)
+            ),
+            # The reporter is attached for the repository GitHub names: in Core's own
+            # CI that is Core, unless the test says which one it stands for.
+            unittest.mock.patch.dict(
+                os.environ, {"GITHUB_REPOSITORY": quick.REPOSITORY}
+            ),
+        ):
+            patcher.start()
+            self.addCleanup(patcher.stop)
         self.base = self.commit(
             {
                 quick.LIST: None,
