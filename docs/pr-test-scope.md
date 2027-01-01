@@ -913,3 +913,52 @@ A full run is judged as before.
 Tests: `tests/actions/test_pr_always_run.py`, `tests/actions/test_pr_always_run_green.py`,
 `tests/tools/test_receipt_completeness.py`
 (`DeclaredExclusionTests`).
+
+## Amendment 2027-01-01: the changed test files first (TEST-GAP-1, AGENTS.md §118)
+
+**What was wrong.** A pull request stopped at its limit is left to the nightly and its check is
+green. Nothing said whether the tests the pull request itself changes were among those that ran. In
+Cursor-Governance#2556 and #2550 none of them had: the one changed test file ran 0 of its tests, and
+the check was green.
+
+**Now**, in every repository that tests on its pull requests (`test_phase: pull_request`, `mode: on`):
+
+- **Order.** The selector (`--changed-first`) puts the test files the change touches right after the
+  always-run ones and before every test the change only reaches. Nothing else about the selection
+  changes, and the limit stays. Core's report plugin then puts those tests first after collection
+  (`L9_ANALYZE_TESTS_FIRST`), because the argument order does not decide: since 9.0 pytest drops a
+  file argument that a later folder argument covers, and a command such as Cursor-Governance's
+  names folders. So until now the always-run files were not first there either.
+- **A cut one is red.** When the stop leaves a test of a changed file without a result, or no session
+  says which tests the file holds, the check fails and names the file. It did not finish, so it is
+  not passed, and the nightly's answer would come after the merge.
+  A test that several pytest calls of the command select has to end in one of them. A cut in the
+  teardown of a test or its module counts as not finished.
+- **What to do is said.** From the seconds its finished tests took, what its unfinished ones had
+  already run and the speed of the whole run: `this file alone needs about N s; its owner splits it`
+  when that is over the limit, otherwise `it needs about N s and did not get them before the limit`.
+  The number is never below what one unfinished test had run; where that decides, it reads `at least
+  N s`. One test that ran half the limit or longer is named as the cause, since a split does not help.
+  Where nothing was measured it says so.
+- **A stop that cut only other tests** is left to the nightly, as before.
+- **A green run** that left a selected test of a changed file unreported is red too. So is one whose
+  pytest ended without saying what it ran, for example after `os._exit(0)` in a test.
+- **Named, not red:** a changed file that ran no test in a green run (a helper, or the repository's own
+  options deselect it), one that holds no test at all in a stopped run, and the changed files that did
+  not fit the file limit or lie in an excluded folder. The summary and a notice name them.
+
+The repositories on 2027-01-01: Cursor-Governance, l9-ci-debt-intelligence, l9-ci-debt-resolver,
+l9-ci-sdk, l9-deploy and l9-semantic-compiler-engine; each other one from the day its entry is on.
+
+**Limits.** Under pytest-xdist the order is a start order, since workers run side by side. xdist
+starts its larger groups first; from 3.8 on, that is off for a run with such tests. What the command
+runs before the selection (Cursor-Governance's quick set) still comes before them. A
+change whose selection could not be made at all runs the repository's own `test-fast`, and then no
+changed file is known or named.
+
+**Switched on by the pin.** The verification action reads its own revision, so a repository has this
+when the binding engine advances its action pin.
+
+Readers: `tools/pr_test_scope.py` `with_changed_first`; `run.py` `_unproven_changed_tests`,
+`_time_needed`; `l9_analyze_report.py` `pytest_collection_modifyitems`. The scope record holds `changed_tests`, `changed_tests_left` and
+`changed_tests_unfinished`. Tests: `tests/actions/test_pr_changed_tests_first.py`.

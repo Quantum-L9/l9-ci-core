@@ -276,3 +276,24 @@ binding engine advances Core's action pin. Until then their stops read as before
 Readers: `run.py` `_stopped_sessions`, `stopped_without_failure`, `stopped_counts`,
 `stopped_sentence`. Tests: `tests/actions/test_repository_verification_receipt_report.py`
 (`StoppedPhaseEvidenceTests`, `RealPytestTests`).
+
+## Amendment 2027-01-01: a stopped test phase is never reused as proof
+
+**What was wrong.** A test phase stopped at its ceiling rewrites its scope record to `nightly`, the
+same word a phase left to the nightly by declaration has. The reuse check told them apart nowhere, so
+a run that was stopped with selected tests never run was reused, and its log said it had "passed this
+exact tree" (Cursor-Governance#2553, from run 53133886087, 69 tests never run).
+
+**Now.** `tools/receipt_reuse.py` `_only_tests_deferred` admits a receipt only when every phase it
+lists passed. A phase left out by declaration never began and is not listed; a stopped one is. So
+reuse needs a test phase that finished, or none by declaration, on a pull request and in a merge group.
+
+**The words.** The log names what was proved (`reuse_statement`): `passed this exact tree` only when
+the tests ran, otherwise `verified this exact tree without its tests, which the nightly runs`.
+
+**Cost.** A run on an unchanged tree after a stopped one verifies again, up to the ceiling. In a merge
+group that is `setup`, `validate` and `check`; its tests are the nightly's as before.
+
+Tests: `tests/tools/test_receipt_reuse.py` (`DeferredTestPhaseTests`, `MergeGroupTests`),
+`tests/actions/test_repository_verification_test_phase_nightly.py`,
+`tests/workflows/test_org_ci_receipt_reuse.py`.

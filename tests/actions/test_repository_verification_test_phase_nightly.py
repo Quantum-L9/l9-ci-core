@@ -648,6 +648,7 @@ class ReceiptTests(unittest.TestCase):
         action: str = "nightly",
         test_phase: str | None = None,
         validate: dict[str, object] | None = None,
+        tests: dict[str, object] | None = None,
     ) -> dict[str, Any]:
         """The receipt the writer builds for a judged event's records, as run
         51172998087 left them: no test phase, a ``nightly`` scope. Core's
@@ -682,6 +683,11 @@ class ReceiptTests(unittest.TestCase):
         ]
         # ``validate``: what the runner recorded for a phase stopped at its ceiling.
         phases[1].update(validate or {})
+        if tests is not None:
+            # A test phase that began: the runner lists it, whatever became of it.
+            phases.append({"phase": "test-fast", "report": "plugin", **tests})
+            scope.update(phase="test-fast", **tests)
+            (report / receipt.SCOPE_RECORD_FILE).write_text(json.dumps(scope), "utf-8")
         (report / receipt.PHASES_RECORD_FILE).write_text(json.dumps(phases), "utf-8")
         session = {
             "schema": receipt.SESSION_SCHEMAS[-1],
@@ -792,6 +798,26 @@ class ReceiptTests(unittest.TestCase):
                         receipt.validate,
                         tests_deferred=True,  # type: ignore[arg-type]
                     )
+
+    def test_a_run_whose_tests_were_stopped_is_never_reused(self) -> None:
+        # Cursor-Governance#2553 reused run 53133886087, stopped with 69 selected tests
+        # never run, as one that had passed. A stop rewrites the scope record to
+        # `nightly`, as a phase left to the nightly by declaration has it.
+        stopped = {
+            "phase_status": "not_run",
+            "stopped": {"ceiling_seconds": 120, "elapsed_seconds": 122.0,
+                        "passed": 1029, "not_run": 69},
+        }  # fmt: skip
+        built = self.built("nightly", tests=stopped)
+        self.assertEqual([], receipt.validate(built))
+        self.assertEqual("nightly", built["selected_suite"]["action"])
+        self.assertEqual("incomplete", built["verdict"]["result"])
+        self.assertTrue(reuse._only_tests_deferred(self.built("nightly")))
+        self.assertFalse(reuse._only_tests_deferred(built))
+        with self.assertRaisesRegex(reuse.ReuseRefused, "verdict is not pass"):
+            reuse.check_pass(
+                built, {}, None, receipt.validate, tests_deferred=True  # type: ignore[arg-type]
+            )  # fmt: skip
 
     def test_a_stopped_validate_never_hides_a_failure(self) -> None:
         built = self.built("full", validate=self.STOPPED)
