@@ -884,8 +884,9 @@ the repository's own, because this one is public and a path may not be.
 - **A broken list fails every pull request**, except one that brings a valid list.
 - **A failure stays a failure.** A scoped run that looks like a misfired scope is normally run
   again unscoped. Not when it holds these tests, since the unscoped run may not.
-- **A stop that cut one of them names it** in a warning. The check is not red for it: slow is
-  not broken. Keep the list far below the limit.
+- **A stop that cut one of them is red** and names the test: an unfinished guard is not a passed
+  one. A stop that cut only selected tests is left to the nightly as before. Keep the list far
+  below the limit.
 
 Any repository that tests on its pull requests may have such a file. None had one on
 2027-01-01.

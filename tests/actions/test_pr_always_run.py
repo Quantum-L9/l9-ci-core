@@ -454,52 +454,82 @@ class AlwaysRunTests(PullRequestCase):
         self.set_entry({**ON, "mode": "off"})
         self.assertEqual([], self.check({GUARD: None}))
 
-    def test_a_stop_names_the_ones_it_cut(self) -> None:
-        def session(unreported: list[str]) -> dict[str, object]:
-            items = [f"{GUARD}::test_it", "tests/fast/test_core.py::test_it"]
-            return {"items": items, "outcomes": {"unreported": unreported}}
+    SELECTED = "tests/fast/test_core.py::test_it"
 
-        for sessions, expected in (
-            ([session(["tests/fast/test_core.py::test_it"])], []),
-            ([session([f"{GUARD}::test_it"])], [GUARD]),
-            ([session([f"{GUARD}::test_it"]), session([])], []),
-            ([], [GUARD]),
-            (None, [GUARD]),
-            ([{"items": None}], [GUARD]),
-        ):
-            with (
-                self.subTest(sessions=sessions),
-                unittest.mock.patch.object(
-                    runner, "_stopped_sessions", return_value=sessions
-                ),
-                contextlib.redirect_stdout(io.StringIO()) as printed,
-            ):
-                record: dict[str, object] = {"always_run": [GUARD]}
-                runner._report_unfinished(record, "test-fast")
-                self.assertEqual(expected, record["always_run_unfinished"])
-                self.assertEqual(bool(expected), "::warning" in printed.getvalue())
+    def stop_with(self, sessions: object, always_run: str = GUARD) -> str | None:
+        """The pull request is stopped at 60 s and pytest left ``sessions``; the words of
+        its failure, or ``None`` when the rest is left to the nightly."""
 
-    def test_a_stopped_pull_request_says_which_guard_it_did_not_prove(self) -> None:
-        stop = runner.PhaseBudgetExceeded(
-            "test-fast", ["make", "test-fast"], 60, 61, []
-        )
+        self.base = self.commit({LIST: listed(always_run)})
 
         def stopped(phase: str, *_args: Any, **_kwargs: Any) -> None:
             if phase == "test-fast":
-                raise stop
+                argv = ["make", "test-fast"]
+                raise runner.PhaseBudgetExceeded(phase, argv, 60, 61, [])
 
         with (
             unittest.mock.patch.object(runner, "run_phase", stopped),
             unittest.mock.patch.object(
                 runner, "stopped_without_failure", return_value=True
             ),
+            unittest.mock.patch.object(
+                runner, "_stopped_sessions", return_value=sessions
+            ),
         ):
-            self.check({"docs/guide.md": "x\n"})
-        record = self.record()
-        self.assertEqual("not_run", record["phase_status"])
-        self.assertEqual(60, record["stopped"]["ceiling_seconds"])
-        self.assertEqual([GUARD], record["always_run_unfinished"])
-        self.assertIn(f"did not finish before the stop: {GUARD}", self.printed)
+            try:
+                self.check({"docs/guide.md": "x\n"})
+            except runner.PhaseBudgetExceeded as error:
+                return "".join(error.tail)
+        return None
+
+    def session(self, *unreported: str) -> dict[str, object]:
+        items = [f"{GUARD}::test_it", f"{GUARD}::test_two", self.SELECTED]
+        return {"items": items, "outcomes": {"unreported": list(unreported)}}
+
+    def test_a_stop_that_cut_an_always_run_test_is_red_and_names_it(self) -> None:
+        cut = f"{GUARD}::test_two"
+        for sessions, named in (
+            ([self.session(cut, self.SELECTED)], cut),
+            ([self.session(f"{GUARD}::test_it", cut)], f"{GUARD}::test_it, {cut}"),
+            # Nothing says which tests the file holds: the file itself is named.
+            ([], GUARD),
+            (None, GUARD),
+            ([{"items": None}], GUARD),
+            ([{"items": [self.SELECTED], "outcomes": {"unreported": []}}], GUARD),
+        ):
+            with self.subTest(sessions=sessions):
+                said = self.stop_with(sessions)
+                sentence = (
+                    f"always-run test(s) did not finish before the 60 s limit: {named}"
+                )
+                self.assertIn(f"{sentence}\n", str(said))
+                self.assertIn(f"::error title=Repository verification::{sentence}",
+                              self.printed)  # fmt: skip
+                self.assertEqual("fail", self.record()["phase_status"])
+                self.assertEqual(
+                    named.split(", "), self.record()["always_run_unfinished"]
+                )
+                self.assertNotIn("stopped", self.record())
+
+    def test_a_stop_that_cut_only_selected_tests_is_the_nightly_s(self) -> None:
+        for sessions in (
+            [self.session(self.SELECTED)],
+            # Proven in a run of their own before the catalog, then cut again in it.
+            [self.session(), self.session(f"{GUARD}::test_it")],
+            [self.session(f"{GUARD}::test_it"), self.session()],
+        ):
+            with self.subTest(sessions=sessions):
+                self.assertIsNone(self.stop_with(sessions))
+                record = self.record()
+                self.assertEqual("not_run", record["phase_status"])
+                self.assertEqual(60, record["stopped"]["ceiling_seconds"])
+                self.assertEqual([], record["always_run_unfinished"])
+
+    def test_a_long_list_of_unfinished_tests_is_counted(self) -> None:
+        ids = [f"{GUARD}::test_{number}" for number in range(12)]
+        session = {"items": ids, "outcomes": {"unreported": ids}}
+        self.assertIn(f"{ids[9]} and 2 more", str(self.stop_with([session])))
+        self.assertEqual(ids, self.record()["always_run_unfinished"])
 
 
 class CeilingTests(PullRequestCase):

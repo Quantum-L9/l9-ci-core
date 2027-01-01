@@ -1721,22 +1721,36 @@ def _leave_to_nightly(record: dict[str, object], error: PhaseBudgetExceeded) -> 
     print(f"::notice title=Repository verification::{sentence}", flush=True)
 
 
-def _report_unfinished(record: dict[str, object], phase: str) -> None:
-    """Name the always-run files the stop cut: this run did not prove them."""
+#: How many unfinished always-run tests a failure names; the rest are counted.
+UNFINISHED_NAMED = 10
+
+
+def _cut_always_run(
+    record: dict[str, object], error: PhaseBudgetExceeded
+) -> PhaseBudgetExceeded | None:
+    """``error`` with the always-run tests the stop cut named in it, ``None`` for none.
+
+    They are the repository's safety tests: an unfinished one is not a passed one, so such
+    a stop fails the check. A stop that cut only selected tests is left to the nightly.
+    """
 
     always_run = record.get("always_run")
     if not isinstance(always_run, list):
-        return
-    unfinished = always_run_unfinished(phase, always_run)
+        return None
+    unfinished = always_run_unfinished(error.phase, always_run)
     record["always_run_unfinished"] = unfinished
     if not unfinished:
-        return
+        return None
+    named = ", ".join(unfinished[:UNFINISHED_NAMED])
+    more = len(unfinished) - UNFINISHED_NAMED
     sentence = (
-        f"{len(unfinished)} of {len(always_run)} always-run test file(s) did not finish "
-        f"before the stop: {', '.join(unfinished)}"
+        f"always-run test(s) did not finish before the {error.budget} s limit: {named}"
+        + (f" and {more} more" if more > 0 else "")
     )
     _summary(f"pr-test-scope: {sentence}")
-    print(f"::warning title=Repository verification::{sentence}", flush=True)
+    print(f"::error title=Repository verification::{sentence}", flush=True)
+    error.tail.append(f"{sentence}\n")
+    return error
 
 
 def run_ceilinged_phase(
@@ -1858,8 +1872,9 @@ def run_reported_test_phase(
         except PhaseBudgetExceeded as error:
             if not nightly_past_budget or not stopped_without_failure(phase):
                 raise
+            if cut := _cut_always_run(record, error):
+                raise cut from None
             _leave_to_nightly(record, error)
-            _report_unfinished(record, phase)
             return
         if misfired and nightly_past_budget:
             # The selection was not what ran: an unclear change, not a scoped one.
@@ -2721,21 +2736,30 @@ def always_run_option(
 
 
 def always_run_unfinished(phase: str, always_run: Sequence[str]) -> list[str]:
-    """The always-run files a stopped phase did not prove: no session of it both selected
-    the file and reported every test of it."""
+    """What a stopped phase did not prove of the always-run files: the tests no session
+    reported, or the file where no session says which tests it holds.
 
-    def proven(path: str, session: dict[str, object]) -> bool:
-        items, outcomes = session.get("items"), session.get("outcomes")
-        unreported = outcomes.get("unreported") if isinstance(outcomes, dict) else None
-        if not isinstance(items, list) or not isinstance(unreported, list):
-            return False
-        prefix = f"{path}::"
-        return any(str(item).startswith(prefix) for item in items) and not any(
-            str(item).startswith(prefix) for item in unreported
-        )
+    A file is proven when one session both selected it and reported every test of it.
+    """
 
-    sessions = _stopped_sessions(phase) or []
-    return [p for p in always_run if not any(proven(p, line) for line in sessions)]
+    def of(path: str, ids: object) -> list[str] | None:
+        if not isinstance(ids, list):
+            return None
+        return [str(ident) for ident in ids if str(ident).startswith(f"{path}::")]
+
+    unfinished: list[str] = []
+    for path in always_run:
+        cut = [path]
+        for session in _stopped_sessions(phase) or []:
+            outcomes = session.get("outcomes")
+            left = outcomes.get("unreported") if isinstance(outcomes, dict) else None
+            selected, unreported = of(path, session.get("items")), of(path, left)
+            if selected and unreported is not None:
+                cut = unreported
+                if not cut:
+                    break
+        unfinished += cut
+    return unfinished
 
 
 def _defer_unclear(event: str, repository: str, record: dict[str, object]) -> bool:
