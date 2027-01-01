@@ -27,7 +27,7 @@ import pr_test_scope
 
 LIST_FILE = ".l9/pr-always-run.json"
 LIST_SCHEMA = "l9.pr-always-run/v1"
-MAX_TESTS = 10
+MAX_TESTS = 15
 
 _REGULAR_MODES = frozenset({"100644", "100755"})
 _TWO_STEPS = (
@@ -71,7 +71,10 @@ def parse(text: str) -> list[str]:
         raise AlwaysRunError(f"{LIST_FILE} schema must be {LIST_SCHEMA!r}")
     tests = data["tests"]
     if not isinstance(tests, list) or not 1 <= len(tests) <= MAX_TESTS:
-        raise AlwaysRunError(f"{LIST_FILE} tests must name 1 to {MAX_TESTS} files")
+        raise AlwaysRunError(
+            f"{LIST_FILE} tests must name 1 to {MAX_TESTS} files, not "
+            + (str(len(tests)) if isinstance(tests, list) else "another value")
+        )
     for path in tests:
         if (
             not isinstance(path, str)
