@@ -2736,6 +2736,75 @@ class L5aPublishCommandTests(unittest.TestCase):
             # Nothing was retired: only python (which had a file) was uploaded.
             self.assertEqual(1, len(github.made("POST", "/code-scanning/sarifs")))
 
+    def first_night(self, answer: tuple[int, Any]) -> tuple[int, FakeGitHub, str, str]:
+        """``publish`` when GitHub answers the alerts with ``answer``: the exit code, the
+        calls, what it printed and what it printed as an error."""
+
+        class Answers(FakeGitHub):
+            def __call__(self, method: str, path: str, body: Any) -> tuple[int, Any]:
+                if "/code-scanning/alerts" in path:
+                    self.calls.append((method, path, body))
+                    return answer
+                return super().__call__(method, path, body)
+
+        github = Answers()
+        github.processing = ["complete"]
+        out, err = io.StringIO(), io.StringIO()
+        with tempfile.TemporaryDirectory() as name:
+            tmp = Path(name)
+            (tmp / "consumer").mkdir()
+            l5a_git_workspace(tmp / "consumer")
+            (tmp / "sarif").mkdir()
+            (tmp / "sarif" / "python.sarif").write_text(
+                json.dumps(l5a_document(TRACKED))
+            )
+            args = ["publish", "--repository", REPO, "--commit", SHA, "--sarif-dir",
+                    str(tmp / "sarif"), "--workspace", str(tmp / "consumer")]  # fmt: skip
+            with (
+                mock.patch.dict("os.environ", {sink.TOKEN_ENV: "t"}),
+                mock.patch.object(
+                    sink.nightly_apply, "http_transport", return_value=github
+                ),
+                redirect_stdout(out),
+                redirect_stderr(err),
+            ):
+                code = sink.main(args)
+        return code, github, out.getvalue(), err.getvalue()
+
+    def test_a_repository_s_first_upload_is_not_refused(self) -> None:
+        code, github, out, _ = self.first_night((404, {"message": "no analysis found"}))
+        self.assertEqual(0, code)
+        self.assertEqual(1, len(github.made("POST", "/code-scanning/sarifs")))
+        self.assertIn(f"FIRST_UPLOAD {REPO}", out)
+
+    def test_any_other_answer_still_fails_and_says_what_github_said(self) -> None:
+        for answer, said in (
+            ((404, {"message": "Not Found"}), "(HTTP 404: Not Found)"),
+            ((404, None), "(HTTP 404)"),
+            ((404, {"message": ["no analysis found"]}), "(HTTP 404)"),
+            ((403, {"message": "no analysis found"}), "(HTTP 403: no analysis found)"),
+            (
+                (403, {"message": "Code scanning is not enabled\n::warning::x"}),
+                "(HTTP 403: Code scanning is not enabled ::warning::x)",
+            ),
+            ((0, None), "(HTTP 0)"),
+        ):
+            with self.subTest(answer=answer):
+                code, github, out, err = self.first_night(answer)
+                self.assertNotEqual(0, code)
+                self.assertEqual([], github.made("POST", "/code-scanning/sarifs"))
+                self.assertIn(said, out + err)
+                self.assertNotIn("FIRST_UPLOAD", out)
+
+    def test_after_the_upload_the_same_answer_is_a_failure(self) -> None:
+        def missing(_method: str, _path: str, _body: Any) -> tuple[int, Any]:
+            return 404, {"message": "no analysis found"}
+
+        with self.assertRaises(sink.SinkError):
+            sink.report(
+                missing, REPO, SHA, "refs/heads/main", "x[bot]", [], {}, "n", "url"
+            )
+
     def test_publish_requires_the_workspace(self) -> None:
         with tempfile.TemporaryDirectory() as name:
             tmp = Path(name)

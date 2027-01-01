@@ -84,6 +84,13 @@ NOT_RUN_CODEQL = (
     "NOT_RUN codeql-upload {repository}: CodeQL default setup is enabled; "
     "advanced-configuration uploads are rejected (owner setting)"
 )
+#: GitHub's answer to the alerts of a repository that has never had an analysis (HTTP
+#: 404). Code scanning is on, and tonight's upload is its first.
+NO_ANALYSIS = "no analysis found"
+FIRST_UPLOAD = (
+    "FIRST_UPLOAD {repository}: code scanning holds no analysis yet, so there was no "
+    "open alert to compare with before tonight's upload"
+)
 NOT_RETIRED = (
     "NOT_RETIRED {repository}: `{name}` has open alerts and no SARIF tonight; "
     "without authoritative removal evidence its alerts are kept open"
@@ -544,6 +551,25 @@ def _await_processing(
 # --- report -------------------------------------------------------------------
 
 
+class NoAnalysis(SinkError):
+    """The repository has never had a code scanning analysis, so it has no alerts."""
+
+
+def _unreadable_alerts(status: int, response: object) -> SinkError:
+    """Why the alerts could not be read, in GitHub's own words where it gave any.
+
+    Only the exact answer for a repository without an analysis is ``NoAnalysis``. Every
+    other 404 (no such repository, no access, code scanning off) is a plain failure.
+    """
+    said = response.get("message") if isinstance(response, dict) else None
+    detail = f": {' '.join(said.split())[:200]}" if isinstance(said, str) else ""
+    error = f"cannot read code scanning alerts (HTTP {status}{detail})"
+    if status == 404 and isinstance(said, str):
+        if said.strip().rstrip(".").casefold() == NO_ANALYSIS:
+            return NoAnalysis(error)
+    return SinkError(error)
+
+
 def open_alerts(transport: Transport, repository: str) -> dict[int, dict[str, str]]:
     """Open alerts in the l9-central categories, by alert number."""
     alerts: dict[int, dict[str, str]] = {}
@@ -556,7 +582,7 @@ def open_alerts(transport: Transport, repository: str) -> dict[int, dict[str, st
             None,
         )
         if status != 200 or not isinstance(response, list):
-            raise SinkError(f"cannot read code scanning alerts (HTTP {status})")
+            raise _unreadable_alerts(status, response)
         for alert in response:
             record = _alert_record(alert)
             if record["category"].startswith(CATEGORY_PREFIX):
@@ -3306,7 +3332,13 @@ def _cmd_publish(args: argparse.Namespace) -> int:
     transport = _transport(args.repository)
     files, not_run = skip_default_setup_codeql(transport, args.repository, files)
     _summarise(not_run)
-    alerts = open_alerts(transport, args.repository)
+    try:
+        alerts = open_alerts(transport, args.repository)
+    except NoAnalysis:
+        # A repository's first night. Only here, before the upload: afterwards the same
+        # answer would mean that the upload did not arrive, and it fails.
+        alerts = {}
+        _summarise([FIRST_UPLOAD.format(repository=args.repository)])
     # No authoritative per-repository inventory names every scanner the sink
     # could run, so no category is retired: retirement needs positive removal
     # evidence, and an empty inventory is unknown evidence (L9-UNKNOWN-001).
