@@ -1941,7 +1941,7 @@ jobs:
           mkdir -p "${out}" "${RUNNER_TEMP}/codeql-db"
           # Memory sized to the runner. Without --ram the raw CLI evaluated with
           # a ~1.1 GB heap on an 8 GB runner and ran out of heap on a consumer's
-          # JavaScript (l9-meta-injector, run 47399178536). Give CodeQL the
+          # JavaScript. Give CodeQL the
           # runner's memory less a reserve for the OS and the runner itself, as
           # the CodeQL Action does; never below CodeQL's 2048 MB minimum.
           total_mb="$(awk '/^MemTotal:/ { print int($2 / 1024) }' /proc/meminfo)"

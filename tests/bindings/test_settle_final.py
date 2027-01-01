@@ -345,7 +345,7 @@ class UnprovenTests(unittest.TestCase):
                     self.assertEqual(
                         "unproven: no workflow runs on this head and the default "
                         f"branch requires no check (#7 at {HEAD[:12]}, 24.0 h old). "
-                        "Not merged and not waited on: Quantum-L9/Constellation.Gate "
+                        "Not merged and not waited on: Quantum-L9/Example-Consumer "
                         "has to require a check on main, or run a workflow on the "
                         "proposal",
                         reached.detail,
@@ -448,7 +448,7 @@ class UnprovenTests(unittest.TestCase):
         bindings = test_settle_wait.model.parse(
             {
                 "schema": test_settle_wait.model.SCHEMA,
-                "consumer": "Quantum-L9/Constellation.Gate",
+                "consumer": "Quantum-L9/Example-Consumer",
                 "bindings": [LIBRARY],
             }
         )
