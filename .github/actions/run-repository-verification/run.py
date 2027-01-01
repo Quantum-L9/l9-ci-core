@@ -1553,70 +1553,105 @@ def run_reported_phase(
     record["phase_status"] = "pass"
 
 
+def _stopped_sessions(phase: str) -> list[dict[str, object]] | None:
+    """What the stopped phase's own pytest sessions say, or ``None`` for unknown.
+
+    One entry per session, from the report plugin's lines and never from log text. A
+    session that never wrote its line (its ``.open`` file is left) makes the whole
+    answer unknown: whatever its tests did, pytest had not said how it ends.
+    """
+
+    directory = analyze_report_dir()
+    if directory is None:
+        return None
+    name = phase_report_file(phase)
+    try:
+        if any(directory.glob(f"{name}.*.open")):
+            return None
+        text = (directory / name).read_text(encoding="utf-8")
+        lines = [json.loads(line) for line in text.splitlines() if line.strip()]
+        return [line for line in lines if line["role"] == "session"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def _not_run(session: dict[str, object]) -> int | None:
+    """The selected tests of one session that no report named, or ``None``.
+
+    Known only when the session recorded its selection: one stopped before or during
+    collection, or written by an older plugin, did not. Tests are told apart by node
+    id, so a selection that names one twice is unknown too.
+    """
+
+    outcomes, items = session.get("outcomes"), session.get("items")
+    unreported = outcomes.get("unreported") if isinstance(outcomes, dict) else None
+    if not isinstance(unreported, list) or not isinstance(items, list):
+        return None
+    if type(session.get("selected")) is not int or session["selected"] != len(items):
+        return None
+    return len(unreported)
+
+
 def stopped_without_failure(phase: str) -> bool:
     """Whether the stopped phase's own pytest sessions say no test had failed.
 
-    Read from the report plugin's session lines, never from log text. No line, an
-    unreadable one, a session that never wrote its line, one that ended in anything
-    but success, an interrupt or no tests, or any failure or error is ``False``: a
-    stop proves nothing, so only positive evidence may turn it into a deferral.
+    Read from :func:`_stopped_sessions`. No session, an unknown one, one that ended
+    in anything but success, an interrupt or no tests, one that its own stop condition
+    or ``pytest.exit`` ended, or any failure or error is ``False``: a stop proves
+    nothing, so only positive evidence may turn it into a deferral.
     """
 
-    directory = analyze_report_dir()
-    if directory is None:
-        return False
+    sessions = _stopped_sessions(phase)
     try:
-        if any(directory.glob(f"{phase_report_file(phase)}.*.open")):
-            return False
-        text = (directory / phase_report_file(phase)).read_text(encoding="utf-8")
-        lines = [json.loads(line) for line in text.splitlines() if line.strip()]
-        sessions = [line for line in lines if line["role"] == "session"]
         return bool(sessions) and all(
             line["exitstatus"] in STOPPED_CLEANLY
+            and line.get("stopped") in (None, "interrupt")
             and line["failed"] == line["errored"] == line["collection_errors"] == 0
-            for line in sessions
+            for line in sessions or []
         )
-    except (OSError, UnicodeDecodeError, ValueError, KeyError, TypeError):
+    except (KeyError, TypeError):
         return False
 
 
-def stopped_passed(phase: str) -> int | None:
-    """How many tests the stopped phase's own pytest sessions recorded as passed.
+def stopped_counts(phase: str) -> tuple[int | None, int | None]:
+    """How many tests of a stopped phase had passed, and how many selected ones had
+    not run; each is ``None`` when any session leaves it unknown, never a guess.
 
-    Read from the report plugin's session lines, as :func:`stopped_without_failure`
-    reads them. ``None`` when any of it cannot be read, or a session was killed
-    before its line: the count is then unknown, and it is never guessed.
+    A test that was running when the phase was stopped has no result and counts as
+    not run. A pytest the phase had not started yet had selected nothing.
     """
 
-    directory = analyze_report_dir()
-    if directory is None:
-        return None
-    try:
-        if any(directory.glob(f"{phase_report_file(phase)}.*.open")):
-            return None
-        text = (directory / phase_report_file(phase)).read_text(encoding="utf-8")
-        lines = [json.loads(line) for line in text.splitlines() if line.strip()]
-        counts = [line["passed"] for line in lines if line["role"] == "session"]
-    except (OSError, ValueError, KeyError, TypeError):
-        return None
-    if not counts or not all(type(count) is int and count >= 0 for count in counts):
-        return None
-    return sum(counts)
+    sessions = _stopped_sessions(phase)
+
+    def total(counts: list[object]) -> int | None:
+        known = [count for count in counts if type(count) is int and count >= 0]
+        return sum(known) if counts and len(known) == len(counts) else None
+
+    return (
+        total([line.get("passed") for line in sessions or []]),
+        total([_not_run(line) for line in sessions or []]),
+    )
 
 
-def stopped_sentence(ceiling: object, passed: object) -> str:
+def stopped_sentence(ceiling: object, passed: object, not_run: object) -> str:
     """What a pull request's stopped test phase is reported as, in plain words."""
 
     limit = f"{ceiling} s" if type(ceiling) is int else "their ceiling"
-    if type(passed) is int:
+    if type(passed) is not int:
         return (
-            f"tests stopped at {limit} after {passed} passed; "
+            f"tests stopped at {limit}; how many had run is unknown; "
             "the rest run in the nightly"
         )
-    return (
-        f"tests stopped at {limit}; how many had run is unknown; "
-        "the rest run in the nightly"
-    )
+    if not_run == 0 and type(not_run) is int:
+        left = "no test pytest had selected was left; the nightly runs the full suite"
+    elif type(not_run) is int:
+        left = (
+            f"{not_run} that pytest had selected did not run; "
+            "the rest run in the nightly"
+        )
+    else:
+        left = "how many did not run is unknown; the rest run in the nightly"
+    return f"tests stopped at {limit} after {passed} passed; {left}"
 
 
 def _scope_record() -> dict[str, object] | None:
@@ -1646,20 +1681,23 @@ def stopped_report() -> str:
     """The sentence for this run's stopped test phase, from its scope record.
 
     A record written before the ``stopped`` entry existed names no ceiling and no
-    count; the sentence then says the count is unknown.
+    count, one written before ``not_run`` lacks that one; the sentence then says the
+    count is unknown.
     """
 
     record = _scope_record() or {}
     stopped = record.get("stopped")
     detail = stopped if isinstance(stopped, dict) else {}
-    return stopped_sentence(detail.get("ceiling_seconds"), detail.get("passed"))
+    return stopped_sentence(
+        detail.get("ceiling_seconds"), detail.get("passed"), detail.get("not_run")
+    )
 
 
 def _leave_to_nightly(record: dict[str, object], error: PhaseBudgetExceeded) -> None:
     """Record a stopped phase as deferred: never a pass, never a selection."""
 
-    passed = stopped_passed(error.phase)
-    sentence = stopped_sentence(error.budget, passed)
+    passed, not_run = stopped_counts(error.phase)
+    sentence = stopped_sentence(error.budget, passed, not_run)
     record.pop("selection", None)
     record.update(
         {
@@ -1671,6 +1709,7 @@ def _leave_to_nightly(record: dict[str, object], error: PhaseBudgetExceeded) -> 
                 "ceiling_seconds": error.budget,
                 "elapsed_seconds": round(error.elapsed, 1),
                 "passed": passed,
+                "not_run": not_run,
             },
             "reason": (
                 f"{sentence} (stopped after {error.elapsed:.0f} s with no failure; "

@@ -227,3 +227,52 @@ No test phase means no coverage artifact. `run-sonar` reads that from the Analyz
 (`selected_suite.action`), scans the pull request with coverage left out, and says so in the job
 summary. An absence the receipt does not explain still fails. Record:
 `docs/campaigns/cg-drain-12-16/lanes/CORE-COV.md`, amendment 2026-12-29 (AGENTS.md §109).
+
+## Amendment 2026-12-31: a stopped test phase says how many tests did not run
+
+A pull request's test phase that runs past 120 s is stopped and left to the nightly when no test
+had failed. The limit, the selection and the events are unchanged. The stop now says what it left,
+and one kind of stop is judged more strictly.
+
+**How many did not run.** The verdict line, the job summary and the notice named the passed tests
+only. They now also say what was left:
+
+| What Core knows | The sentence |
+|---|---|
+| 40 selected tests have no result | `tests stopped at 120 s after 200 passed; 40 that pytest had selected did not run; the rest run in the nightly` |
+| every selected test has one | `tests stopped at 120 s after 200 passed; no test pytest had selected was left; the nightly runs the full suite` |
+| the selection was not recorded | `tests stopped at 120 s after 200 passed; how many did not run is unknown; the rest run in the nightly` |
+
+- The number comes from the report plugin's session line, with and without pytest-xdist: the
+  selected tests that no report named. A test that was running at the stop has no result, so it
+  counts as not run.
+- It is unknown when a session was stopped before or during collection, or names one test twice.
+- It covers what pytest had selected by then. A phase can start pytest more than once; a run it had
+  not started yet had selected nothing, and the number does not include it.
+- The scope record's `stopped` entry carries it as `not_run`, and the receipt's reason repeats it.
+
+**A session that ended itself is not deferred.** A session whose own stop condition or
+`pytest.exit` ended it was not ended by Core's stop, so the phase fails as it would have without
+the limit. Before, a stop condition set after the last test was deferred with several pytest-xdist
+workers, and so was `pytest.exit` with the code of an interrupt where pytest-xdist is installed.
+
+**Nothing else changes in what is deferred.** No stop is deferred that failed before. The tests
+compare the judgement with the one before this change, over every state of the evidence and with
+real pytest runs.
+
+**A stop while pytest shuts down** is judged as before. With pytest-xdist installed, a session
+writes its line before the shutdown (l9-ci-core#860), so a stop there is deferred when no test
+failed. That answers Cursor-Governance job 164273375737 once the pin moves. Without pytest-xdist no
+line exists and the phase fails. Open with pytest-xdist, as before: a plugin that changes the exit
+status while the session finishes and then hangs, and a first pytest that died in its shutdown while
+the command kept its failure for the end.
+
+A stop is never a pass: the phase stays `not_run`, its counts in the receipt stay unknown, and the
+nightly runs the whole suite. No reuse rule changes.
+
+The verification action reads its own revision, so this reaches the other repositories only when the
+binding engine advances Core's action pin. Until then their stops read as before.
+
+Readers: `run.py` `_stopped_sessions`, `stopped_without_failure`, `stopped_counts`,
+`stopped_sentence`. Tests: `tests/actions/test_repository_verification_receipt_report.py`
+(`StoppedPhaseEvidenceTests`, `RealPytestTests`).

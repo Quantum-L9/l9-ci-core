@@ -21,8 +21,10 @@ contract is tested without it:
 from __future__ import annotations
 
 import importlib.util
+import itertools
 import json
 import os
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -380,6 +382,24 @@ class SessionEndTests(PluginCase, unittest.TestCase):
         self.assertEqual(set(plugin.STOPPED), set(writer.STOPPED_BY))
 
 
+def _main_stopped_without_failure(report: Path, name: str) -> bool:
+    """How main judged a stop before l9-ci-core#865 (9c9f77a7), kept to compare with."""
+
+    try:
+        if any(report.glob(f"{name}.*.open")):
+            return False
+        text = (report / name).read_text(encoding="utf-8")
+        lines = [json.loads(line) for line in text.splitlines() if line.strip()]
+        sessions = [line for line in lines if line["role"] == "session"]
+        return bool(sessions) and all(
+            line["exitstatus"] in {0, 2, 5}
+            and line["failed"] == line["errored"] == line["collection_errors"] == 0
+            for line in sessions
+        )
+    except (OSError, UnicodeDecodeError, ValueError, KeyError, TypeError):
+        return False
+
+
 class StoppedPhaseEvidenceTests(unittest.TestCase):
     """What run.py may conclude from the sessions of a phase it stopped."""
 
@@ -401,7 +421,63 @@ class StoppedPhaseEvidenceTests(unittest.TestCase):
         (self.report / self.name).write_text(json.dumps(line) + "\n")
         for state in left:
             (self.report / f"{self.name}.1.{state}").touch()
-        return runner.stopped_without_failure("test"), runner.stopped_passed("test")
+        return runner.stopped_without_failure("test"), runner.stopped_counts("test")[0]
+
+    def test_no_stop_is_deferred_that_main_failed(self) -> None:
+        # Every state of the evidence, one and two sessions: this may only be stricter.
+        lines: list[str | None] = [None, "{", "[]"]
+        for exitstatus, failed, stopped in itertools.product(
+            (0, 1, 2, 3, 5, None), (0, 1), (None, "interrupt", "limit", "exit")
+        ):
+            line = {"role": "session", "exitstatus": exitstatus, "failed": failed,
+                    "errored": 0, "collection_errors": 0, "passed": 1, "stopped": stopped}  # fmt: skip
+            lines.append(json.dumps(line))
+        stricter = 0
+        path = self.report / self.name
+        for left in ("", "open", "ending"):
+            for file in self.report.glob(f"{self.name}.*"):
+                file.unlink()
+            if left:
+                (self.report / f"{self.name}.1.{left}").touch()
+            for written in [(line,) for line in lines] + list(
+                itertools.product(lines, lines)
+            ):
+                text = "".join(f"{line}\n" for line in written if line is not None)
+                path.unlink(missing_ok=True)
+                if text:
+                    path.write_text(text)
+                before = _main_stopped_without_failure(self.report, self.name)
+                now = runner.stopped_without_failure("test")
+                self.assertFalse(now and not before, (left, written))
+                stricter += before and not now
+        self.assertGreater(stricter, 0, "a session that ended itself is not deferred")
+
+    def test_a_session_that_ended_itself_was_not_ended_by_the_stop(self) -> None:
+        for expected, stopped in (
+            (True, None),
+            (True, "interrupt"),
+            (False, "limit"),
+            (False, "exit"),
+            (False, "collection"),
+        ):
+            with self.subTest(stopped=stopped):
+                self.assertEqual((expected, 6), self.evidence(stopped=stopped))
+
+    def test_what_did_not_run_is_counted_or_unknown(self) -> None:
+        known = {"selected": 3, "items": ["a", "b", "c"]}
+        for expected, fields in (
+            (2, {**known, "outcomes": {"unreported": ["b", "c"]}}),
+            (0, {**known, "outcomes": {"unreported": []}}),
+            (None, {**known, "selected": None, "outcomes": {"unreported": []}}),
+            (None, {**known, "selected": 4, "outcomes": {"unreported": ["b"]}}),
+            (None, known),
+            (None, {}),
+        ):
+            with self.subTest(fields=fields):
+                self.assertEqual((True, 6), self.evidence(**fields))
+                self.assertEqual(expected, runner.stopped_counts("test")[1])
+        self.assertEqual((False, None), self.evidence("open"))
+        self.assertEqual((None, None), runner.stopped_counts("test"))
 
     def test_a_session_killed_after_its_line_still_testifies(self) -> None:
         self.assertEqual((True, 6), self.evidence())
@@ -797,6 +873,158 @@ class RealPytestTests(ReportedPhaseCase):
         self.assertEqual((1, True), (counts["failed"], counts["partial"]))
         self.assertIn("stopped by its own stop condition", counts["reason"])
         self.assertIn("2 selected test(s) never ran", counts["reason"])
+
+    def stop(
+        self, conftest: str, suite: str, options: tuple[str, ...], *extra: str
+    ) -> dict[str, Any]:
+        """The scope record of a real pytest stopped at a ceiling of a few seconds."""
+
+        runner.reset_analyze_report()
+        (self.workspace / "conftest.py").write_text(conftest)
+        (self.workspace / "test_suite.py").write_text(suite)
+        record: dict[str, Any] = {"action": "full", "scope_mode": "on"}
+        argv = [sys.executable, "-m", "pytest", "-q", *options, *extra]
+        if "FIRST" in conftest:
+            # A phase of two pytests that keeps the failure of its first one.
+            both = f"FIRST=1 {shlex.join(argv)} || rc=1; {shlex.join(argv)}; exit $rc"
+            argv = ["sh", "-c", both]
+        ceiling = 9 if "-n" in options else 4
+        with unittest.mock.patch.object(runner, "BUDGET_STOP_GRACE_SECONDS", 1):
+            try:
+                runner.run_reported_test_phase(
+                    "test", argv, self.workspace, ceiling, ("full", ""), record,
+                    nightly_past_budget=True,
+                )  # fmt: skip
+            except runner.PhaseBudgetExceeded:
+                self.assertEqual("fail", record["phase_status"])
+        return record
+
+    #: A shutdown that neither ends nor lets the interrupt through, in the session
+    #: that runs the phase (not in a pytest-xdist worker).
+    HANG = textwrap.dedent(
+        """
+        import os
+        import time
+
+        import pytest
+
+        def hang():
+            end = time.time() + 60
+            while time.time() < end:
+                try:
+                    time.sleep(1)
+                except KeyboardInterrupt:
+                    pass
+
+        def main(config):
+            return not hasattr(config, "workerinput")
+        """
+    )
+    FINISH = """
+        def pytest_sessionfinish(session):
+            if main(session.config):
+                hang()
+        """
+    LOOP = """
+        @pytest.hookimpl(wrapper=True)
+        def pytest_runtestloop(session):
+            result = yield
+            if main(session.config):
+                {gate}
+            return result
+        """
+    #: Each way a session ends after its last test has passed (the audits of
+    #: l9-ci-core#865), whether main defers the stop, and whether this does:
+    #: without pytest-xdist, with it installed, and with two workers.
+    AFTER_THE_LAST_TEST: dict[str, tuple[str, tuple[int, int, int], tuple[int, int, int]]] = {
+        "nothing fails": (FINISH, (0, 1, 1), (0, 1, 1)),
+        "a gate at the end of the test loop": (
+            LOOP.format(gate="session.testsfailed += 1") + FINISH,
+            (0, 0, 0),
+            (0, 0, 0),
+        ),
+        "a stop condition set after the last test": (
+            """
+        SESSION = []
+
+        def pytest_sessionstart(session):
+            SESSION.append(session)
+
+        def pytest_runtest_logfinish(nodeid):
+            if nodeid.endswith("test_c"):
+                SESSION[0].shouldfail = "a gate"
+        """
+            + FINISH,
+            (0, 0, 1),
+            (0, 0, 0),
+        ),
+        "pytest.exit with a code": (
+            LOOP.format(gate="pytest.exit('a gate', returncode=3)") + FINISH,
+            (0, 0, 0),
+            (0, 0, 0),
+        ),
+        "pytest.exit with the code of an interrupt": (
+            LOOP.format(gate="pytest.exit('a gate', returncode=2)") + FINISH,
+            (0, 1, 1),
+            (0, 0, 0),
+        ),
+        "a gate that had not decided yet": (
+            LOOP.format(gate="hang()") + FINISH,
+            (0, 0, 0),
+            (0, 0, 0),
+        ),
+        "an exit status set while finishing": (
+            FINISH.replace("hang()", "session.exitstatus = 1; hang()"),
+            (0, 1, 1),
+            (0, 1, 1),
+        ),
+        "a first pytest that died while finishing": (
+            FINISH.replace("hang()", 'os._exit(1) if "FIRST" in os.environ else hang()'),
+            (0, 1, 1),
+            (0, 1, 1),
+        ),
+    }  # fmt: skip
+
+    def workers(self) -> list[tuple[int, tuple[str, ...]]]:
+        """The ways to run a phase that this interpreter has: their column and options."""
+
+        if importlib.util.find_spec("xdist") is None:
+            return [(0, ())]
+        return [(0, ("-p", "no:xdist")), (1, ()), (2, ("-n", "2"))]
+
+    def test_a_real_stop_after_the_last_test_is_judged_no_weaker_than_on_main(
+        self,
+    ) -> None:
+        clean = self.THREE.format(first="True", second="pass")
+        cases = {
+            name: (self.HANG + textwrap.dedent(hooks), clean, (), main, now)
+            for name, (hooks, main, now) in self.AFTER_THE_LAST_TEST.items()
+        }
+        finish = self.HANG + textwrap.dedent(self.FINISH)
+        never = (0, 0, 0)
+        failing = self.THREE.format(first="False", second="pass")
+        cases["a failing test"] = (finish, failing, (), never, never)
+        if importlib.util.find_spec("pytest_cov") is not None:
+            uncovered = clean + "\ndef never():\n    a = 1\n    return a\n"
+            extra = ("--cov=.", "--cov-fail-under=100")
+            cases["coverage below its threshold"] = (finish, uncovered, extra, never, never)  # fmt: skip
+        for name, (conftest, suite, extra, main, now) in cases.items():
+            for column, options in self.workers():
+                with self.subTest(case=name, options=options):
+                    self.assertLessEqual(now[column], main[column], "weaker than main")
+                    record = self.stop(conftest, suite, options, *extra)
+                    self.assertEqual(now[column], int("stopped" in record))
+
+    def test_a_real_stop_in_the_middle_counts_what_did_not_run(self) -> None:
+        hang = self.THREE.format(first="True", second="import time; time.sleep(60)")
+        for column, options in self.workers():
+            with self.subTest(options=options):
+                stopped = self.stop("", hang, options)["stopped"]
+                # A second worker runs the third test while the first one hangs.
+                passed = 2 if column == 2 else 1
+                self.assertEqual(
+                    (passed, 3 - passed), (stopped["passed"], stopped["not_run"])
+                )
 
     def test_a_real_session_killed_midway_is_never_a_phase_without_pytest(self) -> None:
         kill = "import os, signal; os.kill(os.getpid(), signal.SIGKILL)"

@@ -1007,6 +1007,19 @@ class PhaseTests(WriterCase):
                 self.assertIn("how many tests had passed is unknown", reason)
                 self.assertNotIn("did not run", reason)
 
+    def test_a_stop_says_how_many_selected_tests_never_ran(self) -> None:
+        for not_run, words in (
+            (6888, "412 test(s) had passed and 6888 selected test(s) never ran"),
+            (0, "412 test(s) had passed and 0 selected test(s) never ran"),
+            (None, "and how many selected tests never ran is unknown"),
+        ):
+            with self.subTest(not_run=not_run):
+                scope = self.stopped_scope(
+                    ceiling_seconds=120, passed=412, not_run=not_run
+                )
+                self.write_report([], scope)
+                self.assertIn(words, self.build()["phases"][-1]["counts"]["reason"])
+
     def test_a_stop_changes_no_verdict_beside_its_wording(self) -> None:
         with_stop = self.stopped_scope(ceiling_seconds=120, passed=412)
         without = {k: v for k, v in with_stop.items() if k != "stopped"}

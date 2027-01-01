@@ -802,7 +802,7 @@ class PullRequestTestPhaseTests(ScopeWiringCase):
         self.assertEqual("nightly", record["whole_suite"])
         self.assertNotIn("selection", record)
 
-    def stopped(self, **counts: int) -> None:
+    def stopped(self, **counts: object) -> None:
         """The phase is stopped at its budget; its pytest wrote ``counts``."""
 
         line = {
@@ -882,15 +882,24 @@ class PullRequestTestPhaseTests(ScopeWiringCase):
         # l9-semantic-compiler-engine, 2026-12-25..29: nine runs stopped at 120 s
         # after 76 to 975 of about 7,300 tests and read as a plain pass.
         sentence = (
-            "tests stopped at 120 s after 412 passed; the rest run in the nightly"
+            "tests stopped at 120 s after 412 passed; 2 that pytest had selected did "
+            "not run; the rest run in the nightly"
         )
-        self.stopped(failed=0, passed=412)
+        self.stopped(
+            failed=0, passed=412, selected=3, items=list("abc"),
+            outcomes={"unreported": ["b", "c"]},
+        )  # fmt: skip
         output = io.StringIO()
         with contextlib.redirect_stdout(output):
             self.run_v2()
         record = self.scope_record()
         self.assertEqual(
-            {"ceiling_seconds": 120, "elapsed_seconds": 121.0, "passed": 412},
+            {
+                "ceiling_seconds": 120,
+                "elapsed_seconds": 121.0,
+                "passed": 412,
+                "not_run": 2,
+            },
             record["stopped"],
         )
         self.assertIn(sentence, str(record["reason"]))
@@ -902,6 +911,18 @@ class PullRequestTestPhaseTests(ScopeWiringCase):
         # The verdict is unchanged: deferred, never a pass.
         self.assertEqual("nightly", record["action"])
         self.assertEqual("not_run", record["phase_status"])
+
+    def test_a_stop_says_when_nothing_or_an_unknown_number_was_left(self) -> None:
+        for not_run, words in (
+            (0, "no test pytest had selected was left; the nightly runs the full suite"),
+            (None, "how many did not run is unknown; the rest run in the nightly"),
+            (True, "how many did not run is unknown; the rest run in the nightly"),
+        ):  # fmt: skip
+            with self.subTest(not_run=not_run):
+                self.assertEqual(
+                    f"tests stopped at 120 s after 7 passed; {words}",
+                    runner.stopped_sentence(120, 7, not_run),
+                )
 
     def test_a_stop_with_no_readable_count_says_the_count_is_unknown(self) -> None:
         sentence = (

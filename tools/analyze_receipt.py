@@ -572,6 +572,14 @@ def stopped_reason(stopped: Mapping[str, Any]) -> str:
         ran = "; how many tests had passed is unknown"
     else:
         ran = f"; {passed} test(s) had passed"
+        # Said only of a record that carries the count (2026-12-31).
+        if "not_run" in stopped:
+            left = _int(stopped["not_run"])
+            ran += (
+                " and how many selected tests never ran is unknown"
+                if left is None
+                else f" and {left} selected test(s) never ran"
+            )
     return (
         f"{STOPPED_AT_CEILING}{limit}{ran}; the rest is left to the nightly "
         "and nothing here is a pass"
