@@ -88,15 +88,49 @@ class ShippedPolicyTests(unittest.TestCase):
     WIDENED = frozenset(
         {
             "Quantum-L9/l9-ci-debt-intelligence",
+            # 2027-01-01: the same entry for six public repositories.
+            "Quantum-L9/l9-assurance",
+            "Quantum-L9/l9-ci-debt-lsp",
+            "Quantum-L9/l9-harness",
+            "Quantum-L9/l9-node-template",
+            "Quantum-L9/l9-observability-core",
+            "Quantum-L9/l9-pr-repair",
             "Quantum-L9/l9-ci-debt-resolver",
             "Quantum-L9/l9-deploy",
         }
     )
 
+    #: 2027-01-01: no pytest file, so Core cannot select; a pull request runs the whole
+    #: suite, and nothing stops it at a ceiling.
+    WHOLE = frozenset({"Quantum-L9/SEO-Bot"})
+
+    def test_a_repository_without_pytest_files_runs_its_whole_suite(self) -> None:
+        listed = json.loads(POLICY.read_text(encoding="utf-8"))["repositories"]
+        for name in sorted(self.WHOLE):
+            environ = {
+                "GITHUB_EVENT_NAME": "pull_request",
+                "L9_REPOSITORY_IDENTITY": name,
+            }
+            with (
+                self.subTest(repository=name),
+                unittest.mock.patch.dict(os.environ, environ),
+            ):
+                # ``full_suite: nightly`` would run its ``test-fast`` alone, and a
+                # broken test outside that list would stay green.
+                self.assertEqual(
+                    {"mode": "on", "test_phase": "pull_request"}, listed[name]
+                )
+                self.assertNotEqual("pytest", runner.declared_test_runner(name))
+                record = {"scope_mode": "on"}
+                self.assertEqual(
+                    ["make", "test"],
+                    runner.full_suite_argv("make-v2", "test-fast", record),
+                )
+
     def test_only_the_activated_repositories_test_on_their_pull_requests(self) -> None:
         # Core's own lanes are scoped in self-ci.yml: its suite is unittest, which
         # this action cannot scope.
-        activated = self.QUALIFIED | self.WIDENED
+        activated = self.QUALIFIED | self.WIDENED | self.WHOLE
         listed = json.loads(POLICY.read_text(encoding="utf-8"))["repositories"]
         for repository in {*listed, "Quantum-L9/unlisted"}:
             with self.subTest(repository=repository):
@@ -114,7 +148,8 @@ class ShippedPolicyTests(unittest.TestCase):
                 repository in self.QUALIFIED, runner.test_scope_relaxed(repository)
             )
             self.assertEqual(
-                120, runner.pull_request_test_budget(repository, "pull_request")
+                None if repository in self.WHOLE else 120,
+                runner.pull_request_test_budget(repository, "pull_request"),
             )
 
     def test_the_widened_repositories_declare_exactly_the_ceilinged_test_phase(
