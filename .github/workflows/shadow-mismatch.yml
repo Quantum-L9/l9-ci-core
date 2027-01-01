@@ -57,7 +57,7 @@ jobs:
       - id: read-token
         name: Mint the read token (actions read, shadow repositories)
         if: steps.scope.outputs.repositories != ''
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           app-id: ${{ vars.L9_NIGHTLY_APP_ID }}
           private-key: ${{ secrets.L9_NIGHTLY_APP_PRIVATE_KEY }}
@@ -66,7 +66,7 @@ jobs:
           permission-actions: read
       - id: write-token
         name: Mint the write token (issues write, l9-ci-core only)
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           app-id: ${{ vars.L9_NIGHTLY_APP_ID }}
           private-key: ${{ secrets.L9_NIGHTLY_APP_PRIVATE_KEY }}
