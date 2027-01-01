@@ -705,6 +705,36 @@ Tests: `tests/tools/test_scope_shadow.py` (`OrderRuleTests`, `OrderRecordTests`,
 `OrderReportTests`), `tests/tools/test_pr_test_scope.py` (`BoundTests`),
 `tests/actions/test_repository_verification_receipt_report.py`.
 
+## Amendment 2027-01-01: six public repositories test on their pull requests
+
+l9-assurance, l9-ci-debt-lsp, l9-harness, l9-node-template, l9-observability-core and l9-pr-repair
+get the entry of 2026-12-29 (next section). l9-node-template was `off` since 2026-12-18, because it
+declares a budget; its `test-fast` is its whole suite and takes 10 s.
+
+All six declare `make-v2` and `test_roots: tests/**`. Whole suite: Core's nightly run 53124463136,
+setup included, each green. The rest was measured on 2027-01-01 on four cores, in a local run of
+Core's own runner with the entry on.
+
+| Repository | Whole suite | `test-fast`, unscoped | Its last 12 merges |
+|---|---|---|---|
+| l9-assurance | 30 s | 3.7 s | 8 scoped, 4 unclear |
+| l9-ci-debt-lsp | 90 s | 51 s | 10 scoped (1 to 20 files), 2 none |
+| l9-harness | 16 s | 9 s | 12 scoped (3 to 15) |
+| l9-node-template | 12 s | 10 s | 6 scoped, 6 unclear |
+| l9-observability-core | 17 s | 1.2 s | 4 scoped, 8 unclear |
+| l9-pr-repair | 18 s | 5 s | 8 scoped (1 to 20), 4 unclear |
+
+"Unclear" runs the repository's `test-fast`. In each repository a broken test in an existing file
+and a broken new test file turned the check red; five of the six broken files lie outside
+`test-fast`. No changed test file was left out of a selection.
+
+**Duplicates.** Four of them run some tests on a pull request into `main` themselves: l9-harness
+(two workflows), l9-observability-core (its `test-fast` files), l9-pr-repair (`test-fast`) and
+l9-assurance (`tests/cross_repo`). No workflow is removed here.
+
+Undo: remove the five new entries and set l9-node-template back to `off`. Tests:
+as in the next section.
+
 ## Amendment 2026-12-29: three more repositories test on their pull requests (AGENTS.md §104)
 
 l9-ci-debt-resolver, l9-ci-debt-intelligence and l9-deploy carry `mode: on`,
@@ -768,6 +798,27 @@ still run their suites on binding pull requests (`l9/binding/resolver-feedback/*
 Undo: remove the three entries. Tests:
 `tests/actions/test_repository_verification_test_phase_nightly.py` (`ShippedPolicyTests`),
 `tests/actions/test_repository_verification_test_scope.py` (`ShippedPolicyTests`).
+
+### Repositories without pytest files (2027-01-01)
+
+The selector (`tools/pr_test_scope.py`) knows pytest files only. For a repository without any it
+answers `full` for every change. What then runs depends on `full_suite`:
+
+- with `full_suite: nightly`, the repository's own `test-fast` under 120 s, and only the files it
+  lists: a broken test in any other file stays green;
+- without it, `make test`, the whole suite, without Core's ceiling.
+
+So such a repository gets `mode: on` and `test_phase: pull_request` and **no** `full_suite`, and only
+when its whole suite is short, since nothing stops it. It needs its `test_runner` declared in
+`.l9/pr-classes.json`, so that its counts reach the receipt, and a nightly that runs green.
+
+| Repository | Whole suite | `test-fast` |
+|---|---|---|
+| SEO-Bot | 206 files, 3,500 tests, 38 s | 103 files, 1,942 tests, 20 s |
+
+Measured 2027-01-01 on four cores, in a local run of Core's own runner with the entry on: unchanged
+it is green with 3,500 counted, and a broken new test outside `test-fast` turns it red. Its live
+tests (`tests/live/**`) stay out, as `test_exclusions` declares.
 
 ## Amendment 2026-12-31: a deselected file the command names is not imported (CORE-DESELECT)
 
