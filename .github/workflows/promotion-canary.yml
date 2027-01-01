@@ -14,7 +14,7 @@
 # apart from the target identity; the scan legs are the nightly sink's scan
 # without its publication, so a Semgrep change is proven before promotion.
 # `Promotion canary (Core)` fails only when the pull request makes a repository
-# worse. Head steps digest: c2404cabf03235f96643def380bb9b5f69dfa552661f576e4d07b80f09513092
+# worse. Head steps digest: 06ebf8182deeda9e825a8965aace4b0ff1ad5be928c165bcf5d091214ad82fcb
 name: Promotion canary (Core)
 # One verdict per pushed head (row 22). `make pr` pushes and then edits the
 # pull request's body; that `edited` run used to cancel the push run, whose
@@ -1947,7 +1947,7 @@ jobs:
           rm -f "${bundle}"
           "${RUNNER_TEMP}/codeql/codeql" version --format=terse
           echo "executable=${RUNNER_TEMP}/codeql/codeql" >> "$GITHUB_OUTPUT"
-      - &ca700095ec2c5
+      - &c4bd8beb905e8
         name: Analyze with CodeQL (security-extended)
         id: codeql__codeql_analyze
         if: steps.codeql__pr_class.outputs.codeql != 'short' && steps.codeql__codeql_scope.outputs.languages != ''
@@ -1960,7 +1960,7 @@ jobs:
           mkdir -p "${out}" "${RUNNER_TEMP}/codeql-db"
           # Memory sized to the runner. Without --ram the raw CLI evaluated with
           # a ~1.1 GB heap on an 8 GB runner and ran out of heap on a consumer's
-          # JavaScript (l9-meta-injector, run 47399178536). Give CodeQL the
+          # JavaScript. Give CodeQL the
           # runner's memory less a reserve for the OS and the runner itself, as
           # the CodeQL Action does; never below CodeQL's 2048 MB minimum.
           total_mb="$(awk '/^MemTotal:/ { print int($2 / 1024) }' /proc/meminfo)"
@@ -3110,7 +3110,7 @@ jobs:
         if: always() && steps.target_visibility.outcome == 'success'
         env:
           SIDE: head
-          DIGEST: c2404cabf03235f96643def380bb9b5f69dfa552661f576e4d07b80f09513092
+          DIGEST: 06ebf8182deeda9e825a8965aace4b0ff1ad5be928c165bcf5d091214ad82fcb
           JOB_STATUS: ${{ job.status }}
           AGGREGATE_STATUS: ""
           REPOSITORY_VERIFY: ${{ steps.repository_verify.outputs.status }}
@@ -4114,7 +4114,7 @@ jobs:
         if: always() && steps.target_visibility.outcome == 'success'
         env:
           SIDE: scan
-          DIGEST: c2404cabf03235f96643def380bb9b5f69dfa552661f576e4d07b80f09513092
+          DIGEST: 06ebf8182deeda9e825a8965aace4b0ff1ad5be928c165bcf5d091214ad82fcb
           JOB_STATUS: ${{ job.status }}
           AGGREGATE_STATUS: ${{ steps.aggregate.outputs.status }}
           REPOSITORY_VERIFY: ""
@@ -4428,7 +4428,7 @@ jobs:
         if: always() && steps.target_visibility.outcome == 'success'
         env:
           SIDE: admitted
-          DIGEST: c2404cabf03235f96643def380bb9b5f69dfa552661f576e4d07b80f09513092
+          DIGEST: 06ebf8182deeda9e825a8965aace4b0ff1ad5be928c165bcf5d091214ad82fcb
           JOB_STATUS: ${{ job.status }}
           AGGREGATE_STATUS: ${{ steps.aggregate.outputs.status }}
           REPOSITORY_VERIFY: ""
@@ -4682,7 +4682,7 @@ jobs:
       - *c238e8ac36cd2
       - *c98d49fad0bb7
       - *c7f76d2b4b644
-      - *ca700095ec2c5
+      - *c4bd8beb905e8
       - *c4572a26f38fb
       - *ca4d46f459150
       # --- inlined org-ci job codeql org-ci.yml: end ---
@@ -5044,7 +5044,7 @@ jobs:
         if: always() && steps.target_visibility.outcome == 'success'
         env:
           SIDE: base
-          DIGEST: 2c2000c4ff05a0340b306d22c767afe8d6478c8ba3fcbb24568a42d623fd7fd2
+          DIGEST: dcd69bbcca7e303690076ca72e1cacbc3c798acc2e155de7a1ac35f72512ff7f
           JOB_STATUS: ${{ job.status }}
           AGGREGATE_STATUS: ""
           REPOSITORY_VERIFY: ${{ steps.repository_verify.outputs.status }}
@@ -5348,7 +5348,7 @@ jobs:
         if: always() && steps.target_visibility.outcome == 'success'
         env:
           SIDE: scanbase
-          DIGEST: 2c2000c4ff05a0340b306d22c767afe8d6478c8ba3fcbb24568a42d623fd7fd2
+          DIGEST: dcd69bbcca7e303690076ca72e1cacbc3c798acc2e155de7a1ac35f72512ff7f
           JOB_STATUS: ${{ job.status }}
           AGGREGATE_STATUS: ${{ steps.aggregate.outputs.status }}
           REPOSITORY_VERIFY: ""
