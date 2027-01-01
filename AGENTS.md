@@ -4229,3 +4229,15 @@ keeps §85.
 - **Do not** add a fourth repository or a second mechanism without an operator decision.
 
 Record: `docs/pr-test-scope.md`, amendment 2027-01-01. Tests: `tests/actions/test_pr_always_run.py`.
+
+## 117. A binding proposal without any workflow run holds a run for 10 minutes, not 45 (2027-01-01) — amends the `unproven` rule
+
+`converge.NO_RUN_HEAD_AGE` is 600 s. It was 2,700 s, and one proposal in a repository that requires no
+check and runs no workflow held the daily converge run for 45 minutes.
+
+- **Only the wait is shorter.** `unproven` is never merged, at any age. A run that appears later is
+  judged by the next converge run, and only a green one merges.
+- **Do not** read missing checks as passed ones, and do not merge an `unproven` proposal by rule. The
+  remedy is the consumer's: require a check on `main`, or run a workflow on the proposal.
+
+Record: `docs/CONVERGENCE.md`, `unproven`. Tests: `tests/bindings/test_settle_final.py`.

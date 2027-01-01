@@ -99,13 +99,15 @@ with what it waits on, or `unproven`.
 
 **`unproven` (2026-12-29).** The base requires no check and no workflow ever ran
 on the proposal's head, so nothing will prove it. Runs take a moment to appear, so
-such a head is waited on until it is 2,700 s old (`converge.NO_RUN_HEAD_AGE`, the
-longest settle wait): it has then had one whole wait, and only its first run spends
-it. The age counts from the later of the pull request's opening and the head's
+such a head is waited on until it is 600 s old (`converge.NO_RUN_HEAD_AGE`). Until
+2027-01-01 it was 2,700 s, the longest settle wait, and one such proposal held the
+whole converge run for 45 minutes. GitHub lists a run as soon as it is queued, so the
+600 s cover a late event, not a slow workflow. The age counts from the later of the pull request's opening and the head's
 commit, so a reused branch and an updated one start afresh. After that every run
 says at once, in its summary and in the convergence report:
 `unproven: no workflow runs on this head and the default branch requires no check`.
-It is not merged, and it does not fail the run. The remedy is the consumer's:
+It is not merged, whatever the age, and it does not fail the run. Should a workflow
+run appear later, the next converge run judges the proposal by it. The remedy is the consumer's:
 require a check on `main`, or run a workflow on the proposal. An age that cannot be
 read, or a mergeability GitHub has not worked out yet, keeps the wait. A proposal
 that conflicts is reported as the conflict, because GitHub starts no pull request
@@ -903,7 +905,7 @@ waited):
   the Actions runs on the head to tell them apart;
 - the proposal conflicts with its base: GitHub reports it `dirty`, or
   `update-branch` answers HTTP 422 with a merge conflict;
-- the base requires no check and the head is 2,700 s old without one workflow run.
+- the base requires no check and the head is 600 s old without one workflow run.
   This one is `unproven`, not `proposed` (see [Auto-merge](#auto-merge-mc-a545)).
 
 Everything else is waited on as before: a run that is queued or in progress, no

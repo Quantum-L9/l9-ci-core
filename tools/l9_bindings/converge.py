@@ -2025,9 +2025,10 @@ SETTLE_POLL_SECONDS = 30.0
 #: installation token the run minted before converging.
 MAX_SETTLE_WAIT = 2700.0
 #: How old (seconds) a head without one workflow run must be before the engine
-#: stops expecting any: the longest wait a run may give a proposal. A head that
-#: old has had it in full, so only its first run waits.
-NO_RUN_HEAD_AGE = MAX_SETTLE_WAIT
+#: stops waiting for any. GitHub lists a run as soon as it is queued, so this covers
+#: a late event, not a slow workflow. It only ends the wait: ``unproven`` is never
+#: merged, and a run that appears later is judged by the next converge run.
+NO_RUN_HEAD_AGE = 600.0
 
 
 def _settle_wait(text: str) -> float | None:

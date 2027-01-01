@@ -370,6 +370,37 @@ class UnprovenTests(unittest.TestCase):
         self.assertEqual([converge.SETTLE_POLL_SECONDS] * 2, clock.sleeps)
         self.assertEqual(converge.UNPROVEN, reached.state)
 
+    def test_missing_runs_never_become_a_pass(self) -> None:
+        """At no age is the proposal merged, and a run that comes late decides it."""
+        self.assertLess(BOUND, converge.MAX_SETTLE_WAIT)
+        for age in (0, BOUND - 1, BOUND, BOUND + 1, WAIT, 30 * 86400):
+            for state in ("clean", "unstable", "blocked"):
+                with self.subTest(age=age, state=state):
+                    github = Aged(age, age, (state,))
+                    reached, _ = self.run_aged(github)
+                    self.assertEqual(converge.UNPROVEN, reached.state)
+                    self.assertEqual([], writes(github))
+        later = BOUND + 60
+        for name, shown, state in (
+            ("green", [GREEN], converge.MERGED),
+            ("red", [RED], converge.PROPOSED),
+            ("green and red", [GREEN, RED], converge.PROPOSED),
+            ("queued", [QUEUED], converge.PROPOSED),
+        ):
+            with self.subTest(late=name):
+                github = Aged(later, later, workflow_runs=shown)
+                reached, _ = self.run_aged(github)
+                self.assertEqual(state, reached.state)
+                merged = state == converge.MERGED
+                self.assertEqual(int(merged), len(merges(github)))
+
+    def test_a_run_that_appears_within_the_wait_still_decides(self) -> None:
+        late = [{"workflow_runs": []}] * 5
+        github = Aged(0, 0, listings=[*late, {"workflow_runs": [GREEN]}])
+        reached, clock = self.run_aged(github)
+        self.assertEqual(converge.MERGED, reached.state)
+        self.assertLess(sum(clock.sleeps), BOUND)
+
     def test_an_age_or_mergeability_that_is_not_known_is_waited_on(self) -> None:
         for name, github in {
             "commit unreadable": Aged(90000, None),
