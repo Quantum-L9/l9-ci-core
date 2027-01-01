@@ -1500,7 +1500,7 @@ class ShippedPolicyTests(unittest.TestCase):
             "Quantum-L9/l9-ci-debt-intelligence",
             "Quantum-L9/l9-ci-debt-resolver",
             "Quantum-L9/l9-deploy",
-            # 2027-01-01: no other check ran a test of it on a pull request.
+            # 2027-01-01: the same entry.
             "Quantum-L9/l9-repo-template",
         }
         self.assertEqual(qualified, relaxed)

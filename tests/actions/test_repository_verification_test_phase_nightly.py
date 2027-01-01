@@ -85,7 +85,7 @@ class ShippedPolicyTests(unittest.TestCase):
     )
     #: 2026-12-29 (AGENTS.md §104): Core's check became required on the first three,
     #: whose own workflows run no test on a pull request into ``main``. 2027-01-01: the
-    #: same for the repository template.
+    #: same entry for l9-repo-template.
     WIDENED = frozenset(
         {
             "Quantum-L9/l9-ci-debt-intelligence",
