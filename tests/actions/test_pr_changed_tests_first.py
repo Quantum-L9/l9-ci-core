@@ -94,6 +94,7 @@ class ChangedTestsTests(quick.PullRequestCase):
         files: dict[str, str | None] | None = None,
         seconds: dict[str, float] | None = None,
         always_run: list[str] | None = None,
+        running: dict[str, list[float]] | None = None,
     ) -> str | None:
         """The pull request is stopped at 60 s after 60 s; the failure's words, or
         ``None`` when the rest is left to the nightly."""
@@ -105,7 +106,8 @@ class ChangedTestsTests(quick.PullRequestCase):
             if phase == "test-fast":
                 if seconds is not None:
                     Path(os.environ[runner.FILE_SECONDS_ENV]).write_text(
-                        json.dumps({"files": seconds}) + "\n", encoding="utf-8"
+                        json.dumps({"files": seconds, "running": running or {}}) + "\n",
+                        encoding="utf-8",
                     )
                 raise runner.PhaseBudgetExceeded(phase, ["make", phase], 60, 60.0, [])
 
@@ -141,7 +143,7 @@ class ChangedTestsTests(quick.PullRequestCase):
         said = self.stop_with([self.session(left, f"{CORE}::test_it")])
         sentence = (
             "changed test file(s) did not finish before the 60 s limit, so they are "
-            f"not passed: {FREE} (1 of its tests did not run; "
+            f"not passed: {FREE} (1 of its tests did not finish; "
         )
         self.assertIn(sentence, str(said))
         self.assertIn(
@@ -190,10 +192,47 @@ class ChangedTestsTests(quick.PullRequestCase):
         ):
             with self.subTest(seconds=seconds):
                 said = str(self.stop_with([self.session(*left)], seconds=seconds))
-                self.assertIn(f"(2 of its tests did not run; {words}", said)
+                self.assertIn(f"(2 of its tests did not finish; {words}", said)
         none = [f"{FREE}::test_{n}" for n in range(4)]
         said = str(self.stop_with([self.session(*none)], seconds={CORE: 60.0}))
-        self.assertIn("4 of its tests did not run; none of its tests finished", said)
+        self.assertIn("4 of its tests did not finish; none of its tests finished", said)
+
+    def test_no_number_is_below_what_an_unfinished_test_had_already_run(self) -> None:
+        left = (f"{FREE}::test_2", f"{FREE}::test_3")
+        for seconds, running, words in (
+            # One long test on four busy workers: never divided by the workers.
+            (
+                {FREE: 0.1, CORE: 180.0},
+                [50.0],
+                "one test alone had run 50 s, so it needs",
+            ),
+            # Two at once, ten seconds each, next to others.
+            ({FREE: 0.1, CORE: 180.0}, [10.0, 10.0], "it needs at least 10 s and did"),
+            # Nothing finished, and still a lower bound is known.
+            ({CORE: 10.0}, [20.0], "it needs at least 20 s and did"),
+            # More than the limit in test seconds, one after the other.
+            (
+                {FREE: 58.0},
+                [2.0],
+                "this file alone needs about 116 s; its owner splits",
+            ),
+            (
+                {FREE: 40.0},
+                [25.0],
+                "this file alone needs about 74 s; its owner splits",
+            ),
+            # Hardly measured: no number at all.
+            ({FREE: 0.1, CORE: 55.0}, [], "how long it needs is unknown"),
+        ):
+            with self.subTest(seconds=seconds, running=running):
+                said = str(
+                    self.stop_with(
+                        [self.session(*left)],
+                        seconds=seconds,
+                        running={FREE: running} if running else None,
+                    )
+                )
+                self.assertIn(f"(2 of its tests did not finish; {words}", said)
 
     def test_a_file_without_a_runnable_test_is_named_and_fails_nothing(self) -> None:
         empty = "tests/fast/test_shared.py"
@@ -219,7 +258,7 @@ class ChangedTestsTests(quick.PullRequestCase):
             self.check(BOTH)
         self.assertIn(
             f"changed test file(s) did not finish, so they are not passed: {FREE} "
-            "(1 of its tests did not run)",
+            "(1 of its tests did not finish)",
             "".join(failed.exception.tail),
         )
         self.assertEqual("fail", self.record()["phase_status"])
@@ -229,7 +268,7 @@ class ChangedTestsTests(quick.PullRequestCase):
             self.stop_with([self.session(f"{FREE}::test_3")], always_run=[GUARD])
         )
         self.assertIn(f"always-run test(s) did not finish before the 60 s limit: {GUARD}", said)  # fmt: skip
-        self.assertIn(f"not passed: {FREE} (1 of its tests did not run", said)
+        self.assertIn(f"not passed: {FREE} (1 of its tests did not finish", said)
 
     def test_the_ones_over_the_file_limit_are_named(self) -> None:
         self.set_entry({**quick.ON, "test_file_limit": 2})
@@ -291,6 +330,89 @@ def _load_plugin() -> Any:
     plugin = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(plugin)
     return plugin
+
+
+class RealStopTests(quick.PullRequestCase):
+    """The auditor's cases of #878: real make, real pytest, a real stop."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.base = self.commit({quick.LIST: None})
+        self.set_entry({**quick.ON, "test_ceiling_seconds": 5})
+        self.use("$(PY) -m pytest -q -p no:cacheprovider tests/fast")
+        # A plugin of another test run in this process is not the consumer's.
+        for name in (
+            "PYTEST_PLUGINS",
+            "L9_ANALYZE_REPORT_OWNER",
+            "PYTEST_XDIST_WORKER",
+        ):
+            os.environ.pop(name, None)
+
+    def use(self, *commands: str) -> None:
+        recipe = "".join(f"\t{command}\n" for command in commands)
+        self.base = self.commit(
+            {
+                "Makefile": f"setup validate check:\n\t@true\ntest-fast:\n{recipe}",
+                "pytest.ini": "[pytest]\n",
+                "conftest.py": "",
+            }
+        )
+
+    def judge(self, text: str) -> str | None:
+        """The failure's words for a pull request that writes ``text`` to one test."""
+
+        with unittest.mock.patch.object(runner, "BUDGET_STOP_GRACE_SECONDS", 5):
+            try:
+                self.check({FREE: text})
+            except runner.PhaseError as error:
+                return "".join(error.tail)
+        return None
+
+    def test_a_later_session_that_was_cut_is_not_proven_by_an_earlier_one(self) -> None:
+        pytest = "$(PY) -m pytest -q -p no:cacheprovider tests/fast"
+        self.use(f"{pytest} -k first", pytest)
+        said = str(
+            self.judge(
+                "import time\n\n\ndef test_first():\n    pass\n\n\n"
+                "def test_slow():\n    time.sleep(30)\n\n\ndef test_z():\n    pass\n"
+            )
+        )
+        self.assertIn(f"not passed: {FREE} (2 of its tests did not finish", said)
+
+    def test_a_test_that_ends_the_process_is_red(self) -> None:
+        said = str(
+            self.judge(
+                "import os\n\n\ndef test_a():\n    os._exit(0)\n\n\n"
+                "def test_b():\n    assert False\n"
+            )
+        )
+        self.assertIn(
+            f"not passed: {FREE} (a pytest ended without saying what it ran)", said
+        )
+        self.assertNotIn("ran no test", self.printed)
+        self.assertEqual("fail", self.record()["phase_status"])
+
+    def test_a_stop_in_the_module_s_teardown_is_red(self) -> None:
+        said = str(
+            self.judge(
+                "import time\n\n\ndef teardown_module():\n    time.sleep(30)\n"
+                "    assert False\n\n\ndef test_a():\n    pass\n"
+            )
+        )
+        self.assertIn(f"not passed: {FREE} (1 of its tests did not finish", said)
+
+    def test_a_long_test_s_own_time_counts(self) -> None:
+        said = str(
+            self.judge(
+                "import time\n\n\ndef test_quick():\n    pass\n\n\n"
+                "def test_slow():\n    time.sleep(30)\n"
+            )
+        )
+        self.assertRegex(
+            said,
+            r"1 of its tests did not finish; one test alone had run [3-9] s, so it needs at "
+            r"least that; its owner makes that test faster, a split does not help",
+        )
 
 
 class PluginTests(unittest.TestCase):

@@ -932,11 +932,17 @@ the check was green.
 - **A cut one is red.** When the stop leaves a test of a changed file without a result, or no session
   says which tests the file holds, the check fails and names the file. It did not finish, so it is
   not passed, and the nightly's answer would come after the merge.
-- **What to do is said.** From the seconds its finished tests took and the speed of the whole run:
-  `this file alone needs about N s; its owner splits it` when that is over the limit, otherwise
-  `it needs about N s and did not get them before the limit`. Where nothing was measured it says so.
+  A test that several pytest calls of the command select has to end in one of them. A cut in the
+  teardown of a test or its module counts as not finished.
+- **What to do is said.** From the seconds its finished tests took, what its unfinished ones had
+  already run and the speed of the whole run: `this file alone needs about N s; its owner splits it`
+  when that is over the limit, otherwise `it needs about N s and did not get them before the limit`.
+  The number is never below what one unfinished test had run; where that decides, it reads `at least
+  N s`. One test that ran half the limit or longer is named as the cause, since a split does not help.
+  Where nothing was measured it says so.
 - **A stop that cut only other tests** is left to the nightly, as before.
-- **A green run** that left a selected test of a changed file unreported is red too.
+- **A green run** that left a selected test of a changed file unreported is red too. So is one whose
+  pytest ended without saying what it ran, for example after `os._exit(0)` in a test.
 - **Named, not red:** a changed file that ran no test in a green run (a helper, or the repository's own
   options deselect it), one that holds no test at all in a stopped run, and the changed files that did
   not fit the file limit or lie in an excluded folder. The summary and a notice name them.

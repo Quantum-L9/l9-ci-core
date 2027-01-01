@@ -92,6 +92,7 @@ import collections
 import contextlib
 import functools
 import json
+import math
 import os
 import re
 import signal
@@ -1784,42 +1785,60 @@ def _require_always_run(
         raise PhaseError(phase, argv, 1, [f"{sentence}\n"])
 
 
-def _seconds(phase: str) -> dict[str, float]:
-    """The seconds each test file's finished tests took, ``{}`` when unknown."""
+def _seconds(phase: str) -> tuple[dict[str, float], dict[str, list[float]]]:
+    """By test file: the seconds of its finished tests, and what each test that had not
+    ended had already run. Both are empty when unknown."""
 
     spent: dict[str, float] = {}
+    running: dict[str, list[float]] = {}
     directory = analyze_report_dir()
     if directory is None:
-        return spent
+        return spent, running
     try:
         text = (directory / file_seconds_file(phase)).read_text(encoding="utf-8")
-        for line in text.splitlines():
-            for name, seconds in json.loads(line)["files"].items():
+        for line in map(json.loads, text.splitlines()):
+            for name, seconds in line["files"].items():
                 spent[name] = spent.get(name, 0.0) + float(seconds)
+            for name, each in line.get("running", {}).items():
+                running.setdefault(name, []).extend(map(float, each))
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
-        return {}
-    return spent
+        return {}, {}
+    return spent, running
 
 
 def _time_needed(path: str, left: int, phase: str, error: PhaseBudgetExceeded) -> str:
-    """What a changed test file that was cut needs, and who acts on it."""
+    """What a changed test file that was cut needs, and who acts on it.
 
-    spent = _seconds(phase)
+    Never less than one of its tests had already run when the stop came.
+    """
+
+    spent, running = _seconds(phase)
+    own, cut = spent.get(path, 0.0), running.get(path, [])
+    longest = max(cut, default=0.0)
+    if longest * 2 >= error.budget:
+        return (
+            f"one test alone had run {math.ceil(longest)} s, so it needs at least that; "
+            "its owner makes that test faster, a split does not help"
+        )
     items: set[str] = set()
     for session in _stopped_sessions(phase) or []:
         listed = session.get("items")
         items.update(map(str, listed if isinstance(listed, list) else []))
     total = sum(item.startswith(f"{path}::") for item in items)
-    if total and total == left:
-        return "none of its tests finished, so how long it needs is unknown"
-    if total < left or not left or not spent.get(path):
-        return "how long it needs is unknown"
     # Workers run side by side: the run did this many test seconds a second.
-    speed = max(1.0, sum(spent.values()) / max(error.elapsed, 1.0))
-    needed = round(spent[path] * total / (total - left) / speed)
+    done = sum(spent.values()) + sum(map(sum, running.values()))
+    speed = max(1.0, done / max(error.elapsed, 1.0))
+    least = max(longest, (own + sum(cut)) / speed)
+    guess = own * total / (total - left) / speed if total > left > 0 else 0.0
+    needed = math.ceil(least) if least >= guess else round(guess)
+    if max(least, guess) < 1:
+        if total and total == left:
+            return "none of its tests finished, so how long it needs is unknown"
+        return "how long it needs is unknown"
+    what = f"{'at least' if least >= guess else 'about'} {needed} s"
     if needed > error.budget:
-        return f"this file alone needs about {needed} s; its owner splits it"
-    return f"it needs about {needed} s and did not get them before the limit"
+        return f"this file alone needs {what}; its owner splits it"
+    return f"it needs {what} and did not get them before the limit"
 
 
 def _holds_a_test(workspace: Path, path: str) -> bool:
@@ -1852,15 +1871,23 @@ def _unproven_changed_tests(
     cut: list[str] = []
     empty: list[str] = []
     unfinished: list[str] = []
+    directory = analyze_report_dir()
+    silent = directory is not None and any(
+        directory.glob(f"{phase_report_file(phase)}.*.open")
+    )
     for path in changed:
         left = always_run_unfinished(phase, [path], workspace)
         if not left:
+            continue
+        if left == [path] and error is None and silent:
+            unfinished += left
+            cut.append(f"{path} (a pytest ended without saying what it ran)")
             continue
         if left == [path] and (error is None or not _holds_a_test(workspace, path)):
             empty.append(path)
             continue
         unfinished += left
-        detail = "" if left == [path] else f"{len(left)} of its tests did not run; "
+        detail = "" if left == [path] else f"{len(left)} of its tests did not finish; "
         if error is None:
             cut.append(f"{path} ({detail.removesuffix('; ')})")
         else:
@@ -2909,7 +2936,9 @@ def always_run_unfinished(
     """What a phase did not prove of the always-run files: the tests no session reported,
     or the file where no session says which tests it holds.
 
-    A file is proven when one session both selected it and reported every test of it. A
+    A file is proven when its sessions reported every test of it that any of them selected,
+    and no stop cut the end of one: a later session that was cut is not excused by an
+    earlier one that selected less. A
     session names its tests from its own rootdir, so a pytest that a test starts
     elsewhere never proves a file of the same name.
     """
@@ -2930,18 +2959,21 @@ def always_run_unfinished(
 
     unfinished: list[str] = []
     for path in always_run:
-        cut = [path]
+        held: dict[str, None] = {}
+        proven: set[str] = set()
         for session in _stopped_sessions(phase) or []:
             outcomes = session.get("outcomes")
             left = outcomes.get("unreported") if isinstance(outcomes, dict) else None
             root = session.get("rootdir")
             selected = of(path, session.get("items"), root)
             unreported = of(path, left, root)
-            if selected and unreported is not None:
-                cut = unreported
-                if not cut:
-                    break
-        unfinished += cut
+            unended = of(path, session.get("unended", []), root)
+            held.update(dict.fromkeys(selected or []))
+            if selected and unreported is not None and unended is not None:
+                proven.update(set(selected) - {*unreported, *unended})
+        unfinished += [ident for ident in held if ident not in proven] or (
+            [] if held else [path]
+        )
     return unfinished
 
 

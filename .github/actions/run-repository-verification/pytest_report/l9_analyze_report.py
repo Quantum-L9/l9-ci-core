@@ -24,6 +24,8 @@ Lines (schema ``l9.analyze-pytest-session/v2``; v1 lacked ``items`` and
     ended the run before its end, one of ``STOPPED``, else ``null``). Under pytest-xdist ``selected`` comes from the workers'
     collection and ``deselected`` is ``null``: the workers deselect, and each
     writes its own ``worker`` line under the same ``testrunuid``.
+``unended`` (only in a stopped session) names tests whose result is in and whose
+    teardown, or their module's, was cut.
 ``role: worker``
     A pytest-xdist worker: ``selected`` and ``deselected`` only (the controller
     receives every test report and counts outcomes once).
@@ -40,8 +42,9 @@ Per-file seconds (docs/pr-test-scope.md, 2026-12-29 and 2027-01-01). When
 event but a pull request that changes tests, a session appends one line there (schema
 ``l9.analyze-pytest-file-seconds/v1``): its ``pid`` and ``files``, the summed
 setup, call and teardown seconds of each test file, keyed by the file part of
-the node id. It names no test and holds no path beside those. The session line
-above is the same with or without it.
+the node id. ``running`` beside it holds, by file, the seconds each test that had not
+ended had already run. It names no test. The session line above is the same with or
+without it.
 
 A pytest started from inside another one (a test that runs pytest in a
 subprocess) inherits the environment; it is recognised by
@@ -92,6 +95,7 @@ import importlib
 import json
 import os
 import shlex
+import time
 import uuid
 from pathlib import Path
 from typing import Any
@@ -238,6 +242,8 @@ class _Recorder:
             os.environ.get(FILE_SECONDS_ENV, "").strip() if role == "session" else ""
         )
         self.seconds: dict[str, float] = {}
+        # The tests that began and have not ended: when, and the seconds reported so far.
+        self.begun: dict[str, list[float]] = {}
         # Beside the report until the session ends. A session killed before that
         # leaves it, so nobody reads an absent line as no session or no failure.
         self.marker = f"{path}.{os.getpid()}.open" if role == "session" else ""
@@ -278,6 +284,17 @@ class _Recorder:
             return
         if name and spent >= 0:
             self.seconds[name] = self.seconds.get(name, 0.0) + spent
+            if str(report.nodeid) in self.begun:
+                self.begun[str(report.nodeid)][1] += spent
+
+    def running(self) -> dict[str, list[float]]:
+        """By file, what each test that has not ended had run beyond its reports."""
+
+        found: dict[str, list[float]] = {}
+        for nodeid, (start, reported) in sorted(self.begun.items()):
+            spent = max(0.0, time.monotonic() - start - reported)
+            found.setdefault(nodeid.split("::", 1)[0], []).append(round(spent, 3))
+        return found
 
     def write_seconds(self) -> None:
         if not self.seconds_path:
@@ -292,6 +309,8 @@ class _Recorder:
                     for name, spent in sorted(self.seconds.items())
                 },
             }
+            if running := self.running():
+                line["running"] = running
             with open(path, "a", encoding="utf-8") as stream:
                 stream.write(json.dumps(line, sort_keys=True) + "\n")
         except (OSError, TypeError, ValueError):
@@ -320,6 +339,9 @@ class _Recorder:
             record["rootdir"] = self.rootdir
             record["outcomes"] = self.outcomes()
             record["stopped"] = self.stopped
+            if self.stopped and (unended := sorted(self.begun.keys() & self.results)):
+                # Their own result is in, and their teardown, the module's too, is not.
+                record["unended"] = unended
         return record
 
     def outcomes(self) -> dict[str, list[str]]:
@@ -539,10 +561,17 @@ def pytest_collectreport(report: Any) -> None:
         _RECORDER.collection_errors += 1
 
 
+def pytest_runtest_logstart(nodeid: Any) -> None:
+    if _RECORDER is not None and _RECORDER.role == "session":
+        _RECORDER.begun[str(nodeid)] = [time.monotonic(), 0.0]
+
+
 def pytest_runtest_logreport(report: Any) -> None:
     if _RECORDER is not None and _RECORDER.role == "session":
         _RECORDER.timing(report)
         _RECORDER.outcome(report)
+        if report.when == "teardown":
+            _RECORDER.begun.pop(str(report.nodeid), None)
 
 
 def pytest_keyboard_interrupt(excinfo: Any) -> None:
