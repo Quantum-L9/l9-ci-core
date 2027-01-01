@@ -90,7 +90,8 @@ left to the nightly. ``full`` then remains only for a change with no such test.
 ``test_exclusions``): a test file there is never selected and takes none of those places.
 ``--always-run PATH`` (the repository's own list, ``tools/pr_always_run.py``) names a file
 that runs whatever the change, before the others and beside that limit. Both are repeated,
-and neither changes anything when it is absent.
+and neither changes anything when it is absent. ``--changed-first`` runs the test files the
+change touches next, and names them in the decision.
 
 ``testpaths`` is deliberately not applied. pytest uses it only for an
 invocation that names no path, and the consumer's test target names its own
@@ -2256,6 +2257,36 @@ def with_always_run(
     }
 
 
+def with_changed_first(
+    decision: dict[str, object], changed: Iterable[str], always_run: Sequence[str]
+) -> dict[str, object]:
+    """``decision`` with the test files the change itself touches right after the
+    always-run ones, before every test it only reaches.
+
+    ``changed_tests`` names them and ``changed_tests_left`` the touched ones the selection
+    left out (the file limit, an excluded folder). A ``full`` decision names no file.
+    """
+
+    if decision["mode"] == MODE_FULL:
+        return decision
+    selected, ignored = decision["selected"], decision["ignored"]
+    assert isinstance(selected, list)
+    assert isinstance(ignored, list)
+    touched = set(changed) - set(always_run)
+    first = [path for path in selected if path in always_run]
+    tests = [path for path in selected if path in touched]
+    return {
+        **decision,
+        "selected": [
+            *first,
+            *tests,
+            *(p for p in selected if p not in {*first, *tests}),
+        ],
+        "changed_tests": tests,
+        "changed_tests_left": [path for path in ignored if path in touched],
+    }
+
+
 def bound(
     workspace: Path,
     base: str,
@@ -2437,11 +2468,13 @@ def run(
     trace: _Trace | None = None,
     folders: Sequence[str] = (),
     always_run: Sequence[str] = (),
+    changed_first: bool = False,
 ) -> dict[str, object]:
     """The decision as JSON-ready data; any failure is ``full``.
 
     ``folders`` are left out of it (:func:`leave_out`) and ``always_run`` added in front
     (:func:`with_always_run`), the second after the bound: those files take no place in it.
+    ``changed_first`` then puts the change's own tests next (:func:`with_changed_first`).
     """
 
     root = workspace.resolve()
@@ -2451,7 +2484,10 @@ def run(
         max_files=max_files, trace=trace, folders=folders, always_run=always_run,
     )  # fmt: skip
     completed = with_always_run(decision, always_run)
-    if completed is not decision:
+    if changed_first and completed["mode"] != MODE_FULL:
+        changed = changed_paths(root, base, head, tree_diff=tree_diff)
+        completed = with_changed_first(completed, changed, always_run)
+    if completed is not decision and completed["mode"] == MODE_SCOPED:
         completed["argsfile"] = str(write_argsfile(root, completed, output_dir))
     return completed
 
@@ -2612,6 +2648,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="a test file that runs first whatever the change (repeated)",
     )
     parser.add_argument(
+        "--changed-first",
+        action="store_true",
+        help="run the test files the change touches before the others, and name them",
+    )
+    parser.add_argument(
         "--proximity",
         action="store_true",
         help="record only: add each selected file's distance from the change",
@@ -2636,6 +2677,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         trace=(trace := _Trace() if args.proximity else None),
         folders=args.excluded_folder,
         always_run=args.always_run,
+        changed_first=args.changed_first,
     )
     if trace is not None:
         selected = decision["selected"]

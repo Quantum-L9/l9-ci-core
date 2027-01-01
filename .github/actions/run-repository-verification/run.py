@@ -1210,8 +1210,9 @@ REPORT_PLUGIN = "l9_analyze_report"
 REPORT_PLUGIN_DIR = Path(__file__).resolve().parent / "pytest_report"
 REPORT_PLUGIN_PTH = "l9-analyze-report.pth"
 REPORT_ENV = "L9_ANALYZE_REPORT"
-#: Per-file test seconds, beside the session lines, on no judged event: record
-#: only, for the test-order shadow (docs/pr-test-scope.md, 2026-12-29).
+#: Per-file test seconds, beside the session lines. On no judged event: record only,
+#: for the test-order shadow (docs/pr-test-scope.md, 2026-12-29). On a pull request
+#: that changes tests: how long a cut one needs (:func:`_unproven_changed_tests`).
 FILE_SECONDS_ENV = "L9_ANALYZE_FILE_SECONDS"
 PLUGINS_ENV = "PYTEST_PLUGINS"
 # CORE-COV (docs/campaigns/cg-drain-12-16/lanes/CORE-COV.md): the final test
@@ -1302,7 +1303,7 @@ def reset_analyze_report() -> None:
                 entry.name
                 in (PHASES_RECORD_FILE, SCOPE_RECORD_FILE, EXTERNAL_RECORD_FILE)
                 or (
-                    entry.name.startswith("pytest-sessions-")
+                    entry.name.startswith(("pytest-sessions-", "pytest-file-seconds-"))
                     and entry.name.endswith((".jsonl", ".open", ".ending"))
                 )
             ):
@@ -1781,6 +1782,117 @@ def _require_always_run(
         raise PhaseError(phase, argv, 1, [f"{sentence}\n"])
 
 
+def _seconds(phase: str) -> dict[str, float]:
+    """The seconds each test file's finished tests took, ``{}`` when unknown."""
+
+    spent: dict[str, float] = {}
+    directory = analyze_report_dir()
+    if directory is None:
+        return spent
+    try:
+        text = (directory / file_seconds_file(phase)).read_text(encoding="utf-8")
+        for line in text.splitlines():
+            for name, seconds in json.loads(line)["files"].items():
+                spent[name] = spent.get(name, 0.0) + float(seconds)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return {}
+    return spent
+
+
+def _time_needed(path: str, left: int, phase: str, error: PhaseBudgetExceeded) -> str:
+    """What a changed test file that was cut needs, and who acts on it."""
+
+    spent = _seconds(phase)
+    items: set[str] = set()
+    for session in _stopped_sessions(phase) or []:
+        listed = session.get("items")
+        items.update(map(str, listed if isinstance(listed, list) else []))
+    total = sum(item.startswith(f"{path}::") for item in items)
+    if total and total == left:
+        return "none of its tests finished, so how long it needs is unknown"
+    if total < left or not left or not spent.get(path):
+        return "how long it needs is unknown"
+    # Workers run side by side: the run did this many test seconds a second.
+    speed = max(1.0, sum(spent.values()) / max(error.elapsed, 1.0))
+    needed = round(spent[path] * total / (total - left) / speed)
+    if needed > error.budget:
+        return f"this file alone needs about {needed} s; its owner splits it"
+    return f"it needs about {needed} s and did not get them before the limit"
+
+
+def _holds_a_test(workspace: Path, path: str) -> bool:
+    """Whether the file may hold a test; only one that names none is said not to."""
+
+    try:
+        text = (workspace / path).read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return True
+    return re.search(r"def test|Test", text) is not None
+
+
+def _unproven_changed_tests(
+    record: dict[str, object],
+    phase: str,
+    workspace: Path,
+    error: PhaseBudgetExceeded | None = None,
+) -> str:
+    """The sentence that fails ``phase`` for the test files the change itself touches,
+    ``""`` when each ran to its end.
+
+    One a stop cut (``error``) is not a passed one, and the nightly's answer comes after
+    the merge. A file that ran no test in a phase that ended green holds none its own
+    options run: it is named, and fails nothing.
+    """
+
+    changed = record.get("changed_tests")
+    if not isinstance(changed, list):
+        return ""
+    cut: list[str] = []
+    empty: list[str] = []
+    unfinished: list[str] = []
+    for path in changed:
+        left = always_run_unfinished(phase, [path], workspace)
+        if not left:
+            continue
+        if left == [path] and (error is None or not _holds_a_test(workspace, path)):
+            empty.append(path)
+            continue
+        unfinished += left
+        detail = "" if left == [path] else f"{len(left)} of its tests did not run; "
+        if error is None:
+            cut.append(f"{path} ({detail.removesuffix('; ')})")
+        else:
+            count = 0 if left == [path] else len(left)
+            cut.append(f"{path} ({detail}{_time_needed(path, count, phase, error)})")
+    record["changed_tests_unfinished"] = unfinished
+    if empty:
+        _name_changed_tests("ran no test", empty)
+    if not cut:
+        return ""
+    when = f" before the {error.budget} s limit" if error is not None else ""
+    more = len(cut) - UNFINISHED_NAMED
+    sentence = (
+        f"changed test file(s) did not finish{when}, so they are not passed: "
+        + ", ".join(cut[:UNFINISHED_NAMED])
+        + (f" and {more} more" if more > 0 else "")
+    )
+    _summary(f"pr-test-scope: {sentence}")
+    print(f"::error title=Repository verification::{sentence}", flush=True)
+    return sentence
+
+
+def _name_changed_tests(what: str, paths: Sequence[str]) -> None:
+    """Say which changed test files this check proves nothing about."""
+
+    named = ", ".join(paths[:UNFINISHED_NAMED])
+    more = len(paths) - UNFINISHED_NAMED
+    sentence = f"changed test file(s) that {what} here: {named}" + (
+        f" and {more} more" if more > 0 else ""
+    )
+    _summary(f"pr-test-scope: {sentence}")
+    print(f"::notice title=Repository verification::{sentence}", flush=True)
+
+
 def run_ceilinged_phase(
     phase: str,
     argv: list[str],
@@ -1900,7 +2012,11 @@ def run_reported_test_phase(
         except PhaseBudgetExceeded as error:
             if not nightly_past_budget or not stopped_without_failure(phase):
                 raise
-            if cut := _cut_always_run(record, error, workspace):
+            cut = _cut_always_run(record, error, workspace)
+            if sentence := _unproven_changed_tests(record, phase, workspace, error):
+                error.tail.append(f"{sentence}\n")
+                cut = error
+            if cut:
                 raise cut from None
             _leave_to_nightly(record, error)
             return
@@ -1909,9 +2025,17 @@ def run_reported_test_phase(
             record.pop("selection", None)
             record.update({"action": "full", "whole_suite": "nightly"})
         _require_always_run(record, phase, argv, workspace)
+        if sentence := _unproven_changed_tests(record, phase, workspace):
+            raise PhaseError(phase, argv, 1, [f"{sentence}\n"])
 
+    directory = analyze_report_dir()
+    timed = (
+        _phase_environment(FILE_SECONDS_ENV, str(directory / file_seconds_file(phase)))
+        if record.get("changed_tests") and directory is not None
+        else contextlib.nullcontext()
+    )
     try:
-        with _coverage_environment(workspace):
+        with timed, _coverage_environment(workspace):
             run_reported_phase(phase, run, record, workspace)
         if (scope[0] == "none" or record.get("action") == "nightly") and record.get(
             "phase_status"
@@ -2374,6 +2498,7 @@ def compute_test_scope(
     max_files: int | None = None,
     folders: Sequence[str] = (),
     always_run: Sequence[str] = (),
+    changed_first: bool = False,
 ) -> dict[str, object]:
     """Run ``tools/pr_test_scope.py`` against the checked-out revision.
 
@@ -2415,6 +2540,7 @@ def compute_test_scope(
                 *(["--max-files", str(max_files)] if max_files else []),
                 *(f"--excluded-folder={folder}" for folder in folders),
                 *(f"--always-run={path}" for path in always_run),
+                *(["--changed-first"] if changed_first else []),
             ],
             capture_output=True,
             text=True,
@@ -2904,6 +3030,7 @@ def plan_test_scope(
                 every["folders"] = folders
             if always_run:
                 every["always_run"] = record["always_run"] = list(always_run)
+            every["changed_first"] = True
             options.update(every)
         decision = compute_test_scope(workspace, base, **options)
     except ScopeUnavailable as error:
@@ -2926,6 +3053,11 @@ def plan_test_scope(
     count = len(selected) if isinstance(selected, list) else 0
     record.update({"reason": reason, "selected_files": count, "total_files": total})
     _record_shadow(decision, record)
+    if changed_tests := decision.get("changed_tests"):
+        record["changed_tests"] = changed_tests
+    if isinstance(left := decision.get("changed_tests_left"), list) and left:
+        record["changed_tests_left"] = left
+        _name_changed_tests("the selection left to the nightly", left)
     if isinstance(selected, list) and all(isinstance(path, str) for path in selected):
         # The receipt restricts the expected test set to exactly these files.
         record["selected_paths"] = sorted(selected)

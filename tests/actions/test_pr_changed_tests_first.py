@@ -1,0 +1,293 @@
+"""A pull request's own tests run first, and one that was cut is red and named
+(docs/pr-test-scope.md, 2027-01-01, "The changed test files first").
+
+The consumer, its ``make`` and the stand-in for pytest are those of ``test_pr_always_run``.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import os
+import tempfile
+import unittest
+import unittest.mock
+from pathlib import Path
+from typing import Any
+
+from tests.actions import test_pr_always_run as quick
+
+runner, scope = quick.runner, quick.scope
+GUARD = quick.GUARD
+CORE, FREE = "tests/fast/test_core.py", "tests/fast/test_free.py"
+LIVE = "tests/live/test_live.py"
+CHANGED_CORE = {"pkg/core.py": "def value():\n    return 2\n"}
+CHANGED_FREE = {FREE: quick.PASSES + "\n\ndef test_two():\n    assert True\n"}
+BOTH: dict[str, str | None] = {**CHANGED_CORE, **CHANGED_FREE}
+
+
+class OrderTests(quick.ConsumerCase):
+    def decide(self, files: dict[str, str | None], **options: Any) -> dict[str, Any]:
+        head = self.commit(files)
+        return scope.run(self.root, self.base, head, self.temp / "out", **options)
+
+    def positional(self, decision: dict[str, Any]) -> list[str]:
+        lines = Path(decision["argsfile"]).read_text(encoding="utf-8").splitlines()
+        prefix = f"{self.root.resolve().as_posix()}/"
+        return [line.removeprefix(prefix) for line in lines if line[:1] != "-"]
+
+    def test_the_changed_tests_come_before_the_ones_the_change_reaches(self) -> None:
+        before = self.decide(BOTH)
+        self.assertEqual([CORE, FREE, LIVE], before["selected"])
+        self.assertNotIn("changed_tests", before)
+        after = self.decide({}, changed_first=True)
+        self.assertEqual([FREE, CORE, LIVE], after["selected"])
+        self.assertEqual(after["selected"], self.positional(after))
+        self.assertEqual([FREE], after["changed_tests"])
+        self.assertEqual([], after["changed_tests_left"])
+
+    def test_the_always_run_ones_stay_in_front(self) -> None:
+        decision = self.decide(BOTH, changed_first=True, always_run=[GUARD])
+        self.assertEqual([GUARD, FREE, CORE, LIVE], self.positional(decision))
+        # One that is both is the always-run list's own.
+        both = self.decide({}, changed_first=True, always_run=[FREE])
+        self.assertEqual([FREE, CORE, LIVE], both["selected"])
+        self.assertEqual([], both["changed_tests"])
+
+    def test_the_ones_left_out_are_named(self) -> None:
+        more = {f"tests/fast/test_more_{n}.py": quick.PASSES for n in range(3)}
+        decision = self.decide({**more}, changed_first=True, max_files=2)
+        self.assertEqual(2, len(decision["changed_tests"]))
+        self.assertEqual(
+            sorted(more),
+            sorted(decision["changed_tests"] + decision["changed_tests_left"]),
+        )
+        self.base = self.git("rev-parse", "HEAD")
+        alone = self.decide(
+            {**CHANGED_FREE}, changed_first=True, folders=["tests/fast/**"]
+        )
+        self.assertEqual(("none", ""), (alone["mode"], alone["argsfile"]))
+        self.assertEqual([FREE], alone["changed_tests_left"])
+
+    def test_a_deleted_test_is_no_changed_test(self) -> None:
+        decision = self.decide({**CHANGED_CORE, FREE: None}, changed_first=True)
+        self.assertEqual([], decision["changed_tests"])
+        self.assertEqual([], decision["changed_tests_left"])
+
+    def test_a_decision_that_names_no_file_is_unchanged(self) -> None:
+        full = self.decide({"Makefile": "x:\n"})
+        self.assertEqual("full", full["mode"])
+        self.assertEqual(full, self.decide({}, changed_first=True))
+
+
+class ChangedTestsTests(quick.PullRequestCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.base = self.commit({quick.LIST: None})
+
+    def stop_with(
+        self,
+        sessions: object,
+        files: dict[str, str | None] | None = None,
+        seconds: dict[str, float] | None = None,
+        always_run: list[str] | None = None,
+    ) -> str | None:
+        """The pull request is stopped at 60 s after 60 s; the failure's words, or
+        ``None`` when the rest is left to the nightly."""
+
+        if always_run:
+            self.base = self.commit({quick.LIST: quick.listed(*always_run)})
+
+        def stopped(phase: str, *_args: Any, **_kwargs: Any) -> None:
+            if phase == "test-fast":
+                if seconds is not None:
+                    Path(os.environ[runner.FILE_SECONDS_ENV]).write_text(
+                        json.dumps({"files": seconds}) + "\n", encoding="utf-8"
+                    )
+                raise runner.PhaseBudgetExceeded(phase, ["make", phase], 60, 60.0, [])
+
+        with (
+            unittest.mock.patch.object(runner, "run_phase", stopped),
+            unittest.mock.patch.object(
+                runner, "stopped_without_failure", return_value=True
+            ),
+            unittest.mock.patch.object(
+                runner, "_stopped_sessions", return_value=sessions
+            ),
+        ):
+            try:
+                self.check(BOTH if files is None else files)
+            except runner.PhaseBudgetExceeded as error:
+                return "".join(error.tail)
+        return None
+
+    def session(self, *unreported: str) -> dict[str, object]:
+        items = [f"{FREE}::test_{n}" for n in range(4)] + [f"{CORE}::test_it"]
+        return {"items": items, "outcomes": {"unreported": list(unreported)}}
+
+    def test_they_run_first(self) -> None:
+        [collected] = self.check(BOTH)
+        self.assertEqual(FREE, collected[0])
+        record = self.record()
+        self.assertEqual([FREE], record["changed_tests"])
+        self.assertEqual([], record["changed_tests_unfinished"])
+        self.assertEqual("pass", record["phase_status"])
+
+    def test_a_cut_one_is_red_and_named(self) -> None:
+        left = f"{FREE}::test_3"
+        said = self.stop_with([self.session(left, f"{CORE}::test_it")])
+        sentence = (
+            "changed test file(s) did not finish before the 60 s limit, so they are "
+            f"not passed: {FREE} (1 of its tests did not run; "
+        )
+        self.assertIn(sentence, str(said))
+        self.assertIn(
+            f"::error title=Repository verification::{sentence}", self.printed
+        )
+        self.assertIn(sentence, self.summary.read_text(encoding="utf-8"))
+        record = self.record()
+        self.assertEqual("fail", record["phase_status"])
+        self.assertEqual([left], record["changed_tests_unfinished"])
+        self.assertNotIn("stopped", record)
+
+    def test_one_that_no_session_names_is_not_passed_either(self) -> None:
+        other = {"items": [f"{CORE}::test_it"], "outcomes": {"unreported": []}}
+        for sessions in ([], [{"items": None}], [other]):
+            with self.subTest(sessions=sessions):
+                said = str(self.stop_with(sessions))
+                self.assertIn(f"{FREE} (how long it needs is unknown)", said)
+                self.assertEqual("fail", self.record()["phase_status"])
+
+    def test_a_stop_that_cut_only_other_tests_is_the_nightly_s(self) -> None:
+        self.assertIsNone(self.stop_with([self.session(f"{CORE}::test_it")]))
+        record = self.record()
+        self.assertEqual("not_run", record["phase_status"])
+        self.assertEqual("nightly", record["action"])
+        self.assertEqual([], record["changed_tests_unfinished"])
+
+    def test_a_change_to_no_test_is_judged_as_before(self) -> None:
+        self.assertIsNone(
+            self.stop_with([self.session(f"{CORE}::test_it")], {**CHANGED_CORE})
+        )
+        self.assertNotIn("changed_tests", self.record())
+        self.assertNotIn("changed_tests_unfinished", self.record())
+
+    def test_a_file_that_needs_longer_than_the_limit_says_so_and_who_splits_it(
+        self,
+    ) -> None:
+        left = (f"{FREE}::test_2", f"{FREE}::test_3")
+        for seconds, words in (
+            # 2 of 4 tests in 58 s: twice that, and nothing ran beside them.
+            ({FREE: 58.0}, "this file alone needs about 116 s; its owner splits it"),
+            # Four workers: 240 test seconds in 60 s, so 232 s take 58 s.
+            ({FREE: 116.0, CORE: 124.0}, "it needs about 58 s and did not get them"),
+            ({FREE: 5.0, CORE: 55.0}, "it needs about 10 s and did not get them"),
+            ({CORE: 55.0}, "how long it needs is unknown"),
+            (None, "how long it needs is unknown"),
+        ):
+            with self.subTest(seconds=seconds):
+                said = str(self.stop_with([self.session(*left)], seconds=seconds))
+                self.assertIn(f"(2 of its tests did not run; {words}", said)
+        none = [f"{FREE}::test_{n}" for n in range(4)]
+        said = str(self.stop_with([self.session(*none)], seconds={CORE: 60.0}))
+        self.assertIn("4 of its tests did not run; none of its tests finished", said)
+
+    def test_a_file_without_a_runnable_test_is_named_and_fails_nothing(self) -> None:
+        empty = "tests/fast/test_shared.py"
+        files: dict[str, str | None] = {**BOTH, empty: "VALUE = 1\n"}
+        said = f"changed test file(s) that ran no test here: {empty}"
+        self.assertIsNone(self.stop_with([self.session(f"{CORE}::test_it")], files))
+        self.assertIn(said, self.summary.read_text(encoding="utf-8"))
+        self.assertEqual("not_run", self.record()["phase_status"])
+        # In a phase that ended green, also one whose tests the repository's own options
+        # leave out.
+        self.check({empty: "def later_test():\n    assert False\n"})
+        self.assertIn(f"::notice title=Repository verification::{said}", self.printed)
+        self.assertEqual("pass", self.record()["phase_status"])
+
+    def test_a_green_phase_that_left_one_unreported_is_red(self) -> None:
+        sessions = [self.session(f"{FREE}::test_3")]
+        with (
+            unittest.mock.patch.object(
+                runner, "_stopped_sessions", return_value=sessions
+            ),
+            self.assertRaises(runner.PhaseError) as failed,
+        ):
+            self.check(BOTH)
+        self.assertIn(
+            f"changed test file(s) did not finish, so they are not passed: {FREE} "
+            "(1 of its tests did not run)",
+            "".join(failed.exception.tail),
+        )
+        self.assertEqual("fail", self.record()["phase_status"])
+
+    def test_both_rules_name_their_own_tests_in_one_failure(self) -> None:
+        said = str(
+            self.stop_with([self.session(f"{FREE}::test_3")], always_run=[GUARD])
+        )
+        self.assertIn(f"always-run test(s) did not finish before the 60 s limit: {GUARD}", said)  # fmt: skip
+        self.assertIn(f"not passed: {FREE} (1 of its tests did not run", said)
+
+    def test_the_ones_over_the_file_limit_are_named(self) -> None:
+        self.set_entry({**quick.ON, "test_file_limit": 2})
+        more: dict[str, str | None] = {
+            f"tests/fast/test_more_{n}.py": quick.PASSES for n in range(3)
+        }
+        [collected] = self.check(more)
+        [left] = self.record()["changed_tests_left"]
+        self.assertEqual({*more} - {left}, set(collected))
+        self.assertIn(
+            "changed test file(s) that the selection left to the nightly here: " + left,
+            self.printed,
+        )
+
+    def test_the_seconds_are_asked_for_only_where_they_are_read(self) -> None:
+        seen: list[str | None] = []
+        real = runner.run_phase
+
+        def run(phase: str, *args: Any, **kwargs: Any) -> None:
+            if phase == "test-fast":
+                seen.append(os.environ.get(runner.FILE_SECONDS_ENV))
+            real(phase, *args, **kwargs)
+
+        with unittest.mock.patch.object(runner, "run_phase", run):
+            self.check({**CHANGED_CORE})
+            self.check({**CHANGED_FREE})
+        self.assertIsNone(seen[0])
+        self.assertTrue(str(seen[1]).endswith(runner.file_seconds_file("test-fast")))
+        self.assertNotIn(runner.FILE_SECONDS_ENV, os.environ)
+
+    def test_no_report_of_an_earlier_run_is_read(self) -> None:
+        directory = self.temp / runner.ANALYZE_REPORT_DIR
+        directory.mkdir()
+        stale = directory / runner.file_seconds_file("test-fast")
+        stale.write_text("{}\n", encoding="utf-8")
+        runner.reset_analyze_report()
+        self.assertFalse(stale.exists())
+
+
+class SecondsTests(unittest.TestCase):
+    def test_a_stopped_xdist_session_has_written_them_before_its_workers_end(
+        self,
+    ) -> None:
+        path = runner.REPORT_PLUGIN_DIR / f"{runner.REPORT_PLUGIN}.py"
+        spec = importlib.util.spec_from_file_location("l9_report_seconds", path)
+        assert spec is not None and spec.loader is not None
+        plugin = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(plugin)
+        with tempfile.TemporaryDirectory() as directory:
+            seconds = Path(directory, "seconds.jsonl")
+            named = {runner.FILE_SECONDS_ENV: str(seconds)}
+            with unittest.mock.patch.dict(os.environ, named):
+                recorder = plugin._Recorder(f"{directory}/report", "session", None)
+            recorder.seconds = {FREE: 1.5}
+            with unittest.mock.patch.object(plugin, "_RECORDER", recorder):
+                plugin._XdistHooks().pytest_sessionfinish(2)
+                [line] = seconds.read_text(encoding="utf-8").splitlines()
+                self.assertEqual({FREE: 1.5}, json.loads(line)["files"])
+                plugin.pytest_sessionfinish(2)
+            self.assertEqual(1, len(seconds.read_text(encoding="utf-8").splitlines()))
+
+
+if __name__ == "__main__":
+    unittest.main()

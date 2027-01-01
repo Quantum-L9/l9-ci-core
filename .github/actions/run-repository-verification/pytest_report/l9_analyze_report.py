@@ -35,9 +35,9 @@ A session also keeps an empty file beside the report from its start to its end:
 that is left names a session that never ended: with ``.open`` what ran is unknown, with
 ``.ending`` the process died after its last test.
 
-Per-file seconds (docs/pr-test-scope.md, 2026-12-29: record only). When
+Per-file seconds (docs/pr-test-scope.md, 2026-12-29 and 2027-01-01). When
 ``L9_ANALYZE_FILE_SECONDS`` names a file, which ``run.py`` sets on no judged
-event, a finished session appends one line there (schema
+event but a pull request that changes tests, a session appends one line there (schema
 ``l9.analyze-pytest-file-seconds/v1``): its ``pid`` and ``files``, the summed
 setup, call and teardown seconds of each test file, keyed by the file part of
 the node id. It names no test and holds no path beside those. The session line
@@ -259,6 +259,7 @@ class _Recorder:
     def write_seconds(self) -> None:
         if not self.seconds_path:
             return
+        path, self.seconds_path = self.seconds_path, ""  # once a session
         try:
             line = {
                 "schema": FILE_SECONDS_SCHEMA,
@@ -268,7 +269,7 @@ class _Recorder:
                     for name, spent in sorted(self.seconds.items())
                 },
             }
-            with open(self.seconds_path, "a", encoding="utf-8") as stream:
+            with open(path, "a", encoding="utf-8") as stream:
                 stream.write(json.dumps(line, sort_keys=True) + "\n")
         except (OSError, TypeError, ValueError):
             pass
@@ -538,6 +539,7 @@ class _XdistHooks:
         # ceiling can be killed while it does: say first what the tests did.
         if _RECORDER is not None:
             _RECORDER.write(exitstatus)
+            _RECORDER.write_seconds()
 
     def pytest_xdist_node_collection_finished(self, node: Any, ids: Any) -> None:
         if _RECORDER is None or _RECORDER.role != "session":
