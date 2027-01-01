@@ -769,6 +769,27 @@ Undo: remove the three entries. Tests:
 `tests/actions/test_repository_verification_test_phase_nightly.py` (`ShippedPolicyTests`),
 `tests/actions/test_repository_verification_test_scope.py` (`ShippedPolicyTests`).
 
+### Repositories without pytest files (2027-01-01)
+
+The selector (`tools/pr_test_scope.py`) knows pytest files only. For a repository without any it
+answers `full` for every change. What then runs depends on `full_suite`:
+
+- with `full_suite: nightly`, the repository's own `test-fast` under 120 s, and only the files it
+  lists: a broken test in any other file stays green;
+- without it, `make test`, the whole suite, without Core's ceiling.
+
+So such a repository gets `mode: on` and `test_phase: pull_request` and **no** `full_suite`, and only
+when its whole suite is short, since nothing stops it. It needs its `test_runner` declared in
+`.l9/pr-classes.json`, so that its counts reach the receipt, and a nightly that runs green.
+
+| Repository | Whole suite | `test-fast` |
+|---|---|---|
+| SEO-Bot | 206 files, 3,500 tests, 38 s | 103 files, 1,942 tests, 20 s |
+
+Measured 2027-01-01 on four cores, in a local run of Core's own runner with the entry on: unchanged
+it is green with 3,500 counted, and a broken new test outside `test-fast` turns it red. Its live
+tests (`tests/live/**`) stay out, as `test_exclusions` declares.
+
 ## Amendment 2026-12-31: a deselected file the command names is not imported (CORE-DESELECT)
 
 pytest applies `--ignore` to what it finds in a folder, never to a file its command names.
