@@ -882,9 +882,6 @@ ADMITTED_BY_L3_PART_2 = {
     ("Quantum-L9/Cognitive.Engine.Graphs", ".github/workflows/sonar.yml"): (
         ".github/actions/run-sonar",
     ),
-    ("Quantum-L9/Cognitive.Engine.Graphs", ".github/workflows/deep-plan.yml"): (
-        ".github/actions/checkout-external",
-    ),
     ("Quantum-L9/Enrichment.Inference.Engine", ".github/workflows/ci.yml"): (
         ".github/actions/install-consumer-ci",
     ),
@@ -989,8 +986,11 @@ class EngineReleaseAdmissionTests(unittest.TestCase):
         # A listed repository's other workflows stay refused. ci-quality.yml and
         # nightly.yml stood here while they pinned @v2, which follows the tag;
         # they pin a commit since Cognitive.Engine.Graphs#881 and are admitted
-        # (ADMITTED_BY_CEG_EIE_FIXES). These four carry no Core pin.
+        # (ADMITTED_BY_CEG_EIE_FIXES). These carry no Core pin; deep-plan.yml lost
+        # its only one with Cognitive.Engine.Graphs#928, and while it stayed listed
+        # it blocked every other Core pin of the repository.
         for consumer, workflow in (
+            (CEG, ".github/workflows/deep-plan.yml"),
             (CEG, ".github/workflows/ci.yml"),
             (CEG, ".github/workflows/contracts.yml"),
             (EIE, ".github/workflows/compliance.yml"),
