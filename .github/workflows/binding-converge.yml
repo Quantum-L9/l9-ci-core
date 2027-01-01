@@ -144,7 +144,7 @@ jobs:
           [ "${GITHUB_REF}" = "refs/heads/main" ] || { echo "::error::caller ref ${GITHUB_REF} is not refs/heads/main"; exit 1; }
       - name: Mint an organization read token
         id: app
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           app-id: ${{ vars.BIRTH_APP_ID }}
           private-key: ${{ secrets.BIRTH_APP_PRIVATE_KEY }}
@@ -264,7 +264,7 @@ jobs:
           echo "repo=${CONSUMER#*/}" >> "$GITHUB_OUTPUT"
       - name: Mint a write token for this consumer only
         id: app
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           app-id: ${{ vars.BIRTH_APP_ID }}
           private-key: ${{ secrets.BIRTH_APP_PRIVATE_KEY }}
@@ -365,7 +365,7 @@ jobs:
       - name: Mint a producer read token
         id: producer
         if: steps.producers.outputs.repositories != ''
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           app-id: ${{ vars.BIRTH_APP_ID }}
           private-key: ${{ secrets.BIRTH_APP_PRIVATE_KEY }}
@@ -479,7 +479,7 @@ jobs:
           echo "repo=${CONSUMER#*/}" >> "$GITHUB_OUTPUT"
       - name: Mint a write token for this consumer only
         id: app
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           app-id: ${{ vars.BIRTH_APP_ID }}
           private-key: ${{ secrets.BIRTH_APP_PRIVATE_KEY }}
@@ -580,7 +580,7 @@ jobs:
       - name: Mint a producer read token
         id: producer
         if: steps.producers.outputs.repositories != ''
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           app-id: ${{ vars.BIRTH_APP_ID }}
           private-key: ${{ secrets.BIRTH_APP_PRIVATE_KEY }}
@@ -685,7 +685,7 @@ jobs:
           fi
       - name: Mint an organization read token
         id: app
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           app-id: ${{ vars.BIRTH_APP_ID }}
           private-key: ${{ secrets.BIRTH_APP_PRIVATE_KEY }}

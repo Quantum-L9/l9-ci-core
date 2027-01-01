@@ -2489,7 +2489,7 @@ SINK = """\
       - id: sink_token
         name: Mint the sink token for this repository (GitHub App)
         if: ${{ !cancelled() && github.repository == 'Quantum-L9/l9-ci-core' && steps.sink_tool.outcome == 'success' }}
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           app-id: ${{ vars.L9_NIGHTLY_APP_ID }}
           private-key: ${{ secrets.L9_NIGHTLY_APP_PRIVATE_KEY }}
