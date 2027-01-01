@@ -294,8 +294,8 @@ def _parse_registry(
     The active member ids are the registry's ``active_l9_scope.members``
     (v3.69.0). When ``require_active_scope`` is set they are validated
     fail-closed against the entries; the enforcement readers set it, the
-    plain enumeration readers do not — enumerating lifecycles (the release
-    runner, receipt reuse's drift key) is organization-current semantics,
+    plain enumeration readers do not — enumerating lifecycles (the
+    dispatch runner, receipt reuse's drift key) is organization-current semantics,
     not active-scope enforcement, and must keep working on any registry
     this reader can parse.
 
