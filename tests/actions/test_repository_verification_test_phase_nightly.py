@@ -90,6 +90,13 @@ class ShippedPolicyTests(unittest.TestCase):
             "Quantum-L9/l9-ci-debt-intelligence",
             "Quantum-L9/l9-ci-debt-resolver",
             "Quantum-L9/l9-deploy",
+            # 2027-01-01: the same entry for six public repositories.
+            "Quantum-L9/l9-assurance",
+            "Quantum-L9/l9-ci-debt-lsp",
+            "Quantum-L9/l9-harness",
+            "Quantum-L9/l9-node-template",
+            "Quantum-L9/l9-observability-core",
+            "Quantum-L9/l9-pr-repair",
         }
     )
 
