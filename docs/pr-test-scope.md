@@ -705,6 +705,36 @@ Tests: `tests/tools/test_scope_shadow.py` (`OrderRuleTests`, `OrderRecordTests`,
 `OrderReportTests`), `tests/tools/test_pr_test_scope.py` (`BoundTests`),
 `tests/actions/test_repository_verification_receipt_report.py`.
 
+## Amendment 2027-01-01: six public repositories test on their pull requests
+
+l9-assurance, l9-ci-debt-lsp, l9-harness, l9-node-template, l9-observability-core and l9-pr-repair
+get the entry of 2026-12-29 (next section). l9-node-template was `off` since 2026-12-18, because it
+declares a budget; its `test-fast` is its whole suite and takes 10 s.
+
+All six declare `make-v2` and `test_roots: tests/**`. Whole suite: Core's nightly run 53124463136,
+setup included, each green. The rest was measured on 2027-01-01 on four cores, in a local run of
+Core's own runner with the entry on.
+
+| Repository | Whole suite | `test-fast`, unscoped | Its last 12 merges |
+|---|---|---|---|
+| l9-assurance | 30 s | 3.7 s | 8 scoped, 4 unclear |
+| l9-ci-debt-lsp | 90 s | 51 s | 10 scoped (1 to 20 files), 2 none |
+| l9-harness | 16 s | 9 s | 12 scoped (3 to 15) |
+| l9-node-template | 12 s | 10 s | 6 scoped, 6 unclear |
+| l9-observability-core | 17 s | 1.2 s | 4 scoped, 8 unclear |
+| l9-pr-repair | 18 s | 5 s | 8 scoped (1 to 20), 4 unclear |
+
+"Unclear" runs the repository's `test-fast`. In each repository a broken test in an existing file
+and a broken new test file turned the check red; five of the six broken files lie outside
+`test-fast`. No changed test file was left out of a selection.
+
+**Duplicates.** Four of them run some tests on a pull request into `main` themselves: l9-harness
+(two workflows), l9-observability-core (its `test-fast` files), l9-pr-repair (`test-fast`) and
+l9-assurance (`tests/cross_repo`). No workflow is removed here.
+
+Undo: remove the five new entries and set l9-node-template back to `off`. Tests:
+as in the next section.
+
 ## Amendment 2026-12-29: three more repositories test on their pull requests (AGENTS.md §104)
 
 l9-ci-debt-resolver, l9-ci-debt-intelligence and l9-deploy carry `mode: on`,
@@ -773,6 +803,27 @@ can be switched on with it.
 Undo: remove the entries. Tests:
 `tests/actions/test_repository_verification_test_phase_nightly.py` (`ShippedPolicyTests`),
 `tests/actions/test_repository_verification_test_scope.py` (`ShippedPolicyTests`).
+
+### Repositories without pytest files (2027-01-01)
+
+The selector (`tools/pr_test_scope.py`) knows pytest files only. For a repository without any it
+answers `full` for every change. What then runs depends on `full_suite`:
+
+- with `full_suite: nightly`, the repository's own `test-fast` under 120 s, and only the files it
+  lists: a broken test in any other file stays green;
+- without it, `make test`, the whole suite, without Core's ceiling.
+
+So such a repository gets `mode: on` and `test_phase: pull_request` and **no** `full_suite`, and only
+when its whole suite is short, since nothing stops it. It needs its `test_runner` declared in
+`.l9/pr-classes.json`, so that its counts reach the receipt, and a nightly that runs green.
+
+| Repository | Whole suite | `test-fast` |
+|---|---|---|
+| SEO-Bot | 206 files, 3,500 tests, 38 s | 103 files, 1,942 tests, 20 s |
+
+Measured 2027-01-01 on four cores, in a local run of Core's own runner with the entry on: unchanged
+it is green with 3,500 counted, and a broken new test outside `test-fast` turns it red. Its live
+tests (`tests/live/**`) stay out, as `test_exclusions` declares.
 
 ## Amendment 2026-12-31: a deselected file the command names is not imported (CORE-DESELECT)
 
@@ -875,7 +926,8 @@ files were left to the nightly.
 {"schema": "l9.pr-always-run/v1", "tests": ["tests/unit/test_example.py"]}
 ```
 
-One to ten test files, each by its full repository path. No folder, glob or `::`. The file is
+One to fifteen test files (ten until later on 2027-01-01; the number was a choice, nothing
+depends on it), each by its full repository path. No folder, glob or `::`. The file is
 the repository's own, because this one is public and a path may not be.
 
 - **They run first**, before the selected tests, so that a stop cuts the others, and on top of
@@ -918,3 +970,89 @@ A full run is judged as before.
 Tests: `tests/actions/test_pr_always_run.py`, `tests/actions/test_pr_always_run_green.py`,
 `tests/tools/test_receipt_completeness.py`
 (`DeclaredExclusionTests`).
+
+## Amendment 2027-01-01: the changed test files first (TEST-GAP-1, AGENTS.md §118)
+
+**What was wrong.** A pull request stopped at its limit is left to the nightly and its check is
+green. Nothing said whether the tests the pull request itself changes were among those that ran. In
+Cursor-Governance#2556 and #2550 none of them had: the one changed test file ran 0 of its tests, and
+the check was green.
+
+**Now**, in every repository that tests on its pull requests (`test_phase: pull_request`, `mode: on`):
+
+- **Order.** The selector (`--changed-first`) puts the test files the change touches right after the
+  always-run ones and before every test the change only reaches. Nothing else about the selection
+  changes, and the limit stays. Core's report plugin then puts those tests first after collection
+  (`L9_ANALYZE_TESTS_FIRST`), because the argument order does not decide: since 9.0 pytest drops a
+  file argument that a later folder argument covers, and a command such as Cursor-Governance's
+  names folders. So until now the always-run files were not first there either.
+- **A cut one is red.** When the stop leaves a test of a changed file without a result, or no session
+  says which tests the file holds, the check fails and names the file. It did not finish, so it is
+  not passed, and the nightly's answer would come after the merge.
+  A test that several pytest calls of the command select has to end in one of them. A cut in the
+  teardown of a test or its module counts as not finished.
+- **What to do is said.** From the seconds its finished tests took, what its unfinished ones had
+  already run and the speed of the whole run: `this file alone needs about N s; its owner splits it`
+  when that is over the limit, otherwise `it needs about N s and did not get them before the limit`.
+  The number is never below what one unfinished test had run; where that decides, it reads `at least
+  N s`. One test that ran half the limit or longer is named as the cause, since a split does not help.
+  Where nothing was measured it says so.
+- **A stop that cut only other tests** is left to the nightly, as before.
+- **A green run** that left a selected test of a changed file unreported is red too. So is one whose
+  pytest ended without saying what it ran, for example after `os._exit(0)` in a test.
+- **Named, not red:** a changed file that ran no test in a green run (a helper, or the repository's own
+  options deselect it), one that holds no test at all in a stopped run, and the changed files that did
+  not fit the file limit or lie in an excluded folder. The summary and a notice name them.
+
+The repositories on 2027-01-01: Cursor-Governance, l9-ci-debt-intelligence, l9-ci-debt-resolver,
+l9-ci-sdk, l9-deploy and l9-semantic-compiler-engine; each other one from the day its entry is on.
+
+**Limits.** Under pytest-xdist the order is a start order, since workers run side by side. xdist
+starts its larger groups first; from 3.8 on, that is off for a run with such tests. What the command
+runs before the selection (Cursor-Governance's quick set) still comes before them. A
+change whose selection could not be made at all runs the repository's own `test-fast`, and then no
+changed file is known or named.
+
+**Switched on by the pin.** The verification action reads its own revision, so a repository has this
+when the binding engine advances its action pin.
+
+Readers: `tools/pr_test_scope.py` `with_changed_first`; `run.py` `_unproven_changed_tests`,
+`_time_needed`; `l9_analyze_report.py` `pytest_collection_modifyitems`. The scope record holds `changed_tests`, `changed_tests_left` and
+`changed_tests_unfinished`. Tests: `tests/actions/test_pr_changed_tests_first.py`.
+
+### A changed vitest or node:test file that did not run is named (2027-01-01)
+
+The selector knows pytest files only, so where a repository runs vitest or node:test
+(`test_runner` in `.l9/pr-classes.json`), its own command decides what runs, and a changed test file
+outside that command stayed green without a word. Now, on a pull request whose tests run
+(`mode: on`, `test_phase: pull_request`):
+
+- **What changed:** the added, edited or renamed files named `*.test.*` or `*.spec.*`, in every
+  folder. A deleted one does not count.
+- **What ran:** the session lines Core's own reporter writes. A file that no session proves did not
+  run. Without a report nothing is proven, which is the case for vitest until the repository's config
+  names the reporter.
+- **Said, still green:** a notice and a line in the summary name the files. This is the default.
+- **Red:** with `"unrun_changed_tests": "red"` in the repository's entry, the check fails and names
+  them. Any other value than `named` or `red` is refused, by the runner and the judge.
+- **A change Core cannot read** (a file name that is not UTF-8, a git that fails) is said in a notice,
+  and is red only with the switch.
+- **A declared exclusion** (a folder in `test_exclusions`) is named on its own and never red.
+
+Replay of the last 30 merges of each, on 2027-01-01: how many would be red with the switch.
+
+| Repository | Merges that change a test file | The command is `test-fast` | The command is the whole suite |
+|---|---|---|---|
+| Website-Bot | 25 | 22 | 7 |
+| SEO-Bot | 15 | 15 | 0 (9 name a file under `tests/live/**`) |
+| LLM-Router | 5 | 4 | 2 |
+
+The reasons: with `test-fast`, its fixed file list. With the whole suite, files outside what it runs:
+in Website-Bot `tests/cross-repo`, `tests/quality`, `tests/e2e-replay`, `tests/unit/recursive` and
+`packages/`, in LLM-Router `packages/`. So `red` fits a repository that runs its whole suite. With
+`test-fast` alone it would stop almost every change to a test.
+
+No shipped entry has the switch. Readers: `run.py` `_plan_script_tests`, `_unrun_script_tests`. The
+scope record holds `changed_script_tests`, `changed_script_tests_excluded` and
+`changed_script_tests_unrun`. Undo: remove the switch from an entry, or the two functions. Tests:
+`tests/actions/test_pr_unrun_script_tests.py`.

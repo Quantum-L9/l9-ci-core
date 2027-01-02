@@ -208,6 +208,23 @@ class EnforceTests(unittest.TestCase):
         self.assertIn("reused (run 8000", completed.stdout)
         self.assertIn("8000", (self.tmp / "summary").read_text(encoding="utf-8"))
 
+    def test_it_says_what_the_source_proved_and_no_more(self) -> None:
+        deferred = "verified this exact tree without its tests, which the nightly runs"
+        for statement, said in (
+            ("passed this exact tree", "passed this exact tree"),
+            (deferred, deferred),
+            ("", "verified this exact tree"),
+        ):
+            with self.subTest(statement=statement):
+                completed = self.run_enforce(
+                    RECEIPT_REUSED="true", RECEIPT_REUSE_SOURCE="8000",
+                    RECEIPT_REUSE_DIGEST="a" * 64, RECEIPT_REUSE_STATEMENT=statement,
+                )  # fmt: skip
+                line = f"(run 8000 {said}; receipt sha256:{'a' * 64})"
+                self.assertIn(line, completed.stdout)
+                summary = (self.tmp / "summary").read_text(encoding="utf-8")
+                self.assertIn(f"run 8000, which {said} (receipt", summary)
+
     def test_a_skip_without_a_named_source_fails(self) -> None:
         completed = self.run_enforce(RECEIPT_REUSED="true")
         self.assertNotEqual(0, completed.returncode)

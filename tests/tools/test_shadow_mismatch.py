@@ -30,6 +30,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
 
 import pr_class  # noqa: E402
+import receipt_reuse  # noqa: E402
 import yaml  # noqa: E402
 import shadow_mismatch as counter  # noqa: E402
 
@@ -2443,6 +2444,14 @@ class ReceiptReuseTests(unittest.TestCase):
         record = self.judge(REUSED)
         self.assertEqual(("clean", []), (record["verdict"], record["reasons"]))
         self.assertEqual("49955993615", counter.verification_reused(REUSED))
+
+    def test_every_statement_the_reuse_step_makes_is_read(self) -> None:
+        for tests_deferred in (False, True):
+            said = receipt_reuse.reuse_statement(tests_deferred)
+            line = REUSED.replace("passed this exact tree", said)
+            with self.subTest(said=said):
+                self.assertIn(said, line)
+                self.assertEqual("49955993615", counter.verification_reused(line))
 
     def test_no_verification_line_and_no_reuse_is_still_unknown(self) -> None:
         record = self.judge("2026-12-17T02:07:47.5Z Receipt reuse: none (no source)")

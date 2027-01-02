@@ -187,13 +187,13 @@ class ListTests(ConsumerCase):
                 self.assertEqual([GUARD], self.load({LIST: listed(GUARD)}))
 
     def test_a_malformed_list_is_refused(self) -> None:
-        many = [f"tests/test_{number}.py" for number in range(11)]
+        many = [f"tests/test_{number}.py" for number in range(16)]
         for text, why in (
             ("[]", "exactly the keys"),
             (json.dumps({"schema": "x", "tests": [GUARD]}), "schema must be"),
             (json.dumps({**json.loads(listed(GUARD)), "why": "x"}), "exactly the keys"),
-            (listed(), "1 to 10"),
-            (listed(*many), "1 to 10"),
+            (listed(), "must name 1 to 15 files, not 0"),
+            (listed(*many), "must name 1 to 15 files, not 16"),
             (listed(GUARD, GUARD), "twice"),
             *(
                 (listed(path), "not the repository path of one test file")
@@ -204,6 +204,14 @@ class ListTests(ConsumerCase):
         ):  # fmt: skip
             with self.subTest(text=text):
                 self.refused({LIST: text}, why)
+
+    def test_fifteen_files_are_accepted_and_run_in_the_list_s_order(self) -> None:
+        most = [f"tests/fast/test_guard_{number}.py" for number in range(15)]
+        self.assertEqual(15, pr_always_run.MAX_TESTS)
+        self.base = self.commit({LIST: listed(*most), **dict.fromkeys(most, PASSES)})
+        self.assertEqual(most, self.load({"docs/guide.md": "x\n"}))
+        # Reading the base's list, not the pull request's shorter one.
+        self.assertEqual(most, self.load({LIST: listed(GUARD)}))
 
     def test_only_a_file_pytest_collects_outside_an_excluded_folder(self) -> None:
         self.refused({LIST: listed("pkg/core.py")}, "does not collect")

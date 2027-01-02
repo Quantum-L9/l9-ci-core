@@ -482,6 +482,7 @@ class DeferredCase(ReuseCase):
         base: str | None = SCOPE_BASE,
         tree: str | None = None,
         detail: str = "",
+        phases: list[dict[str, Any]] | None = None,
         **status: str,
     ) -> bytes:
         states = {**deferred_obligations(), **status}
@@ -492,6 +493,8 @@ class DeferredCase(ReuseCase):
                 {"id": k, "status": v, "detail": detail} for k, v in states.items()
             ],
         )
+        if phases is not None:
+            receipt["phases"] = phases
         receipt["raw_report"]["test_scope"] = {
             "file": "test-scope.json",
             "sha256": hashlib.sha256(scope).hexdigest(),
@@ -519,6 +522,41 @@ class DeferredTestPhaseTests(DeferredCase):
     def test_the_deferred_test_phase_alone_does_not_block_reuse(self) -> None:
         decision = self.decide(self.api(archive=self.deferred_archive()))
         self.assertTrue(decision["reused"], decision)
+
+    #: What a stopped test phase leaves: listed, because it began, and not passed.
+    BEGAN = [
+        {"phase": "setup", "status": "pass"},
+        {"phase": "test-fast", "status": "not_run"},
+    ]
+
+    def test_a_stopped_test_phase_is_no_source_and_no_delta_base(self) -> None:
+        for tree in (None, "e" * 40):
+            with self.subTest(tree=tree):
+                archive = self.deferred_archive(phases=self.BEGAN, tree=tree)
+                decision = self.decide(
+                    self.api(archive=archive, tree=tree or self.tree)
+                )
+                self.assertFalse(decision["reused"], decision)
+                self.assertIsNone(decision["delta"], decision)
+                self.assertIn("verdict is not pass", decision["refused"][0]["reason"])
+
+    def test_only_a_run_whose_tests_ran_is_said_to_have_passed(self) -> None:
+        full = self.archive(key=self.key(scope_base=SCOPE_BASE))
+        for archive, passed in ((full, True), (self.deferred_archive(), False)):
+            with self.subTest(passed=passed):
+                decision = self.decide(self.api(archive=archive))
+                self.assertTrue(decision["reused"], decision)
+                with contextlib.redirect_stdout(io.StringIO()) as printed:
+                    reuse._write_outputs({}, decision)
+                said = reuse.reuse_statement(not passed)
+                self.assertIn(f"statement={said}\n", printed.getvalue())
+                self.assertEqual(passed, "passed" in said)
+                self.assertEqual(passed, "passed" in decision["reason"])
+                self.assertEqual(not passed, "without its tests" in said)
+        none = self.decide(None)
+        with contextlib.redirect_stdout(io.StringIO()) as printed:
+            reuse._write_outputs({}, none)
+        self.assertIn("statement=\n", printed.getvalue())
 
     def test_the_withheld_wording_is_the_receipts_own(self) -> None:
         self.assertTrue(
@@ -628,6 +666,11 @@ class MergeGroupTests(DeferredCase):
                 decision = self.group(self.api(archive=archive))
                 self.assertTrue(decision["reused"], decision)
                 self.assertEqual(SOURCE_RUN, decision["source_run_id"])
+
+    def test_a_stopped_pull_request_run_proves_no_merge_group(self) -> None:
+        began = DeferredTestPhaseTests.BEGAN
+        decision = self.group(self.api(archive=self.deferred_archive(phases=began)))
+        self.assertFalse(decision["reused"], decision)
 
     def test_a_queue_ref_that_does_not_name_one_pull_request_is_refused(self) -> None:
         queue = "refs/heads/gh-readonly-queue"

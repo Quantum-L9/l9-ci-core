@@ -4242,3 +4242,19 @@ check and runs no workflow held the daily converge run for 45 minutes.
   remedy is the consumer's: require a check on `main`, or run a workflow on the proposal.
 
 Record: `docs/CONVERGENCE.md`, `unproven`. Tests: `tests/bindings/test_settle_final.py`.
+
+## 118. A pull request's own tests run first, and a stopped run proves nothing (2027-01-01) — amends §76, §95, §99 and §100
+
+For every repository that tests on its pull requests:
+
+- **First.** The test files the change touches run right after the always-run ones.
+- **A cut one is red.** One that the limit stopped before its end fails the check, which names it and
+  says how long it needs. A stop that cut only other tests stays green and the nightly's.
+- **Never reused.** A receipt whose test phase was stopped is no source for another run, on a pull
+  request or in a merge group. Reuse needs a test phase that finished, or none by declaration.
+- **The words.** `passed this exact tree` is printed only for a run whose tests ran to their end.
+  Otherwise the log says `verified this exact tree without its tests, which the nightly runs`.
+- **Do not** raise the limit for a cut file. Its owner splits it or makes it faster.
+
+Records: `docs/pr-test-scope.md` and `docs/test-phase-nightly.md`, amendments 2027-01-01. Tests:
+`tests/actions/test_pr_changed_tests_first.py`, `tests/tools/test_receipt_reuse.py`.
