@@ -93,6 +93,11 @@
 			"full_suite": "nightly",
 			"test_phase": "pull_request"
 		},
+		"Quantum-L9/l9-repo-template": {
+			"mode": "on",
+			"full_suite": "nightly",
+			"test_phase": "pull_request"
+		},
 		"Quantum-L9/l9-semantic-compiler-engine": {
 			"mode": "on",
 			"relaxed": "on",

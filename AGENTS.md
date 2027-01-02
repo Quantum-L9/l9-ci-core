@@ -3859,6 +3859,7 @@ workflows run no test on a pull request into `main`.
 - **It operates after the binding engine advances Core's action pin** (§84).
 - **Known.** l9-ci-debt-resolver's `test-fast` takes about 126 s, so an unclear change there is
   stopped at the ceiling and left to the nightly. The fix is in that repository's `Repo.mk`.
+- **l9-repo-template (2027-01-01)** has the same entry.
 
 Record and evidence: `docs/pr-test-scope.md`, amendment 2026-12-29. Tests:
 `tests/actions/test_repository_verification_test_phase_nightly.py` and

@@ -1507,6 +1507,8 @@ class ShippedPolicyTests(unittest.TestCase):
             "Quantum-L9/l9-pr-repair",
             "Quantum-L9/l9-ci-debt-resolver",
             "Quantum-L9/l9-deploy",
+            # 2027-01-01: the same entry.
+            "Quantum-L9/l9-repo-template",
         }
         self.assertEqual(qualified, relaxed)
         self.assertEqual(qualified | ceilinged, nightly)
@@ -1561,6 +1563,7 @@ class ShippedPolicyTests(unittest.TestCase):
                 "Quantum-L9/l9-ci-debt-lsp": ceilinged,
                 "Quantum-L9/l9-ci-debt-resolver": ceilinged,
                 "Quantum-L9/l9-ci-sdk": scoped,
+                "Quantum-L9/l9-repo-template": ceilinged,
                 "Quantum-L9/l9-command-center": prepared,
                 "Quantum-L9/l9-constellation-ingest": {"mode": "off"},
                 "Quantum-L9/l9-constellation-topology": {"mode": "off"},

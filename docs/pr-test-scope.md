@@ -795,7 +795,12 @@ A merge group, a push and the nightly are unchanged. Change classes stay `off` f
 still run their suites on binding pull requests (`l9/binding/resolver-feedback/*`,
 `l9/binding/ci-sdk/*`). Core now runs the affected tests there too.
 
-Undo: remove the three entries. Tests:
+### One more repository (2027-01-01)
+
+l9-repo-template carries the same entry. A repository that declares `make-v2` and its `test_roots`
+can be switched on with it.
+
+Undo: remove the entries. Tests:
 `tests/actions/test_repository_verification_test_phase_nightly.py` (`ShippedPolicyTests`),
 `tests/actions/test_repository_verification_test_scope.py` (`ShippedPolicyTests`).
 

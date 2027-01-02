@@ -83,8 +83,9 @@ class ShippedPolicyTests(unittest.TestCase):
             "Quantum-L9/l9-semantic-compiler-engine",
         }
     )
-    #: 2026-12-29 (AGENTS.md §104): Core's check became required on these three,
-    #: whose own workflows run no test on a pull request into ``main``.
+    #: 2026-12-29 (AGENTS.md §104): Core's check became required on the first three,
+    #: whose own workflows run no test on a pull request into ``main``. 2027-01-01: the
+    #: same entry for l9-repo-template.
     WIDENED = frozenset(
         {
             "Quantum-L9/l9-ci-debt-intelligence",
@@ -97,6 +98,7 @@ class ShippedPolicyTests(unittest.TestCase):
             "Quantum-L9/l9-pr-repair",
             "Quantum-L9/l9-ci-debt-resolver",
             "Quantum-L9/l9-deploy",
+            "Quantum-L9/l9-repo-template",
         }
     )
 
