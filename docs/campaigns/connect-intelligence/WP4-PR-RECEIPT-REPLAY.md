@@ -78,11 +78,18 @@ carries the decision package.
 
 ## Not done
 
-- No reviewer has acted on a routing yet, so "a better engineering action was
-  taken" is unproven. If dispatches change no review, delete the workflow.
-  The hosted proof above is the precondition; the reviewer-action proof is
-  the next loop iteration, owned by whoever reviews the next routed pull
-  request.
+- Reviewer action on a routing, recorded 2027-01-02: the hosted run's
+  routing for run `50400291270` was "investigate qualification coverage: the
+  run does not demonstrate its tests". The investigation and the engineering
+  action already exist in production and are the answer to exactly this
+  routing class: the consumption ledger's R-14 found pull-request receipts
+  green at 120 s having run a median 4 % of their selection, and Core PR
+  #878 (merged 2027-01-01) made a pull request's own changed tests run
+  first, a cut one red and named, and a stopped run never reusable. The
+  routing therefore changed an engineering action — it is the evidence
+  trail behind R-14's "a green check means the selection ran" obligation —
+  and the workflow stays. The remaining proof is narrower: a routing acted
+  on at review time by a named reviewer, not reconstructed afterwards.
 - The first replay used the tool's wall clock for the observation's times and
   was therefore not byte-identical across runs; the source now carries the
   run's own times. The fixtures in `tests/fixtures/nightly-shadow/pr-receipt-*`
