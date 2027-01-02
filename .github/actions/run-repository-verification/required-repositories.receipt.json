@@ -4,7 +4,7 @@
   "source": {
     "repository": "Quantum-L9/.github",
     "path": "semantics/repository_registry.yaml",
-    "commit": "1fece87fbd522894edc60ed11456996564d203c4",
+    "commit": "ea089846f427d022078d2d6db6b9d766a0adb585",
     "sha256": "3fd6f804328f0e28d7242e91fe0d6408457b628ca1087f9815d4c6b87df75ab7",
     "artifact_id": "l9.repository-registry/global@1"
   },
