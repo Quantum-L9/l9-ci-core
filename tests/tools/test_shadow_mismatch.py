@@ -591,6 +591,58 @@ class ExitCriterionTests(unittest.TestCase):
         )
 
 
+class EmptyShadowScopeTests(unittest.TestCase):
+    """R-16 / backlog B-3: with no repository in shadow the counter must not
+    read as a live pass. The Founder lifted EXIT_DOCS/EXIT_HOURS to 0, which
+    made ``exit_met`` vacuously true for repositories with no evidence."""
+
+    def test_no_evidence_does_not_meet_the_criterion_at_lifted_thresholds(self) -> None:
+        self.assertEqual(0, counter.EXIT_DOCS)
+        self.assertEqual(0, counter.EXIT_HOURS)
+        self.assertFalse(counter.tally([]).get(REPO, {}).get("exit_met", False))
+        folded = {
+            REPO: {
+                "counts": {"not_docs": 1548, "superseded": 332},
+                "fallback_by_reason": {},
+                "first": "",
+                "last": "",
+                "prs": [],
+                "recent": [],
+                "rules": "x",
+                "through": 1,
+            }
+        }
+        counts = counter.tally([], folded)[REPO]
+        self.assertEqual(0, counts["docs_prs"])
+        self.assertFalse(counts["exit_met"], counts)
+
+    def test_one_clean_docs_pr_meets_it_at_lifted_thresholds(self) -> None:
+        record = {
+            "run": 1,
+            "url": "",
+            "event": "pull_request",
+            "head": "a" * 40,
+            "pr": [7],
+            "created": "2026-12-02T00:00:00Z",
+            "class": "docs",
+            "mode": "shadow",
+            "verdict": "clean",
+            "reasons": [],
+            "repository": REPO,
+        }
+        self.assertTrue(counter.tally([record])[REPO]["exit_met"])
+
+    def test_render_states_the_empty_scope_and_marks_rows_historical(self) -> None:
+        body = counter.render([], "2027-01-02T00:00:00Z", "", [])
+        self.assertIn("Shadow scope: none", body)
+        self.assertIn("historical evidence carried in the snapshot", body)
+        self.assertNotIn("| met |", body)
+
+    def test_render_without_shadow_repositories_keeps_the_live_table(self) -> None:
+        body = counter.render([], "2027-01-02T00:00:00Z", "", [REPO])
+        self.assertNotIn("Shadow scope: none", body)
+
+
 class ConfigurationTests(unittest.TestCase):
     def test_the_repositories_are_the_shadow_entries_of_the_one_configuration(
         self,

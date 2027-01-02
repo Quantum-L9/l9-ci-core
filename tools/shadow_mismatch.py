@@ -1127,8 +1127,11 @@ def tally(
         entry["docs"] = sum(entry[v] for v in COUNTED)
         entry["docs_prs"] = len(entry.pop("prs"))
         entry["hours"] = _hours(entry["first"], entry["last"])
+        # At least one clean docs-classed pull request is evidence; the
+        # lifted thresholds (EXIT_DOCS/EXIT_HOURS == 0) lower the bar, they
+        # do not satisfy it with no evidence (R-16, backlog B-3).
         entry["exit_met"] = (
-            entry["docs_prs"] >= EXIT_DOCS
+            entry["docs_prs"] >= max(EXIT_DOCS, 1)
             and entry["hours"] >= EXIT_HOURS
             and entry["mismatch"] == 0
             and entry["unknown"] == 0
@@ -1294,6 +1297,14 @@ def render(
             f"- Partial scan: this scan reached its read budget, so its scan "
             f"point is {point}; the next scan reads every unrecorded run created "
             f"from {(_utc(point) - OVERLAP).strftime(UTC_FORMAT)} on."
+        )
+    if not repositories:
+        lines.append(
+            "- Shadow scope: none. No repository is in `shadow` "
+            "(`.l9/pr-classes.json`), so this scan read nothing and the rows "
+            "below are historical evidence carried in the snapshot, not a "
+            "live pass. Under `on` there is no full run to compare, so no "
+            "post-activation shadow evidence exists to count (R-16)."
         )
     lines += [
         "",
@@ -1623,6 +1634,7 @@ def run(
     folded_runs = sum(sum(a["counts"].values()) for a in folded.values())
     return {
         "issue": number,
+        "shadow_scope_empty": not repositories,
         "counts": tally(kept, folded),
         "runs": len(kept) + folded_runs,
         "detail": detail,
@@ -1644,6 +1656,11 @@ def summary(result: Mapping[str, Any]) -> list[str]:
             f"{c['fallback']} fallback(s) ({_by_reason(c['fallback_by_reason'])}), "
             f"window {c['hours']} h; "
             f"exit criterion {'met' if c['exit_met'] else 'not met'}"
+            + (
+                " (historical: no repository is in shadow)"
+                if c["docs_prs"] == 0 and result.get("shadow_scope_empty")
+                else ""
+            )
         )
     return lines
 
