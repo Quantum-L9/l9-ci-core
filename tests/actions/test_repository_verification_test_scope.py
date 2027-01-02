@@ -1506,6 +1506,8 @@ class ShippedPolicyTests(unittest.TestCase):
             "Quantum-L9/l9-observability-core",
             "Quantum-L9/l9-pr-repair",
             "Quantum-L9/l9-ci-debt-resolver",
+            # 2027-01-01: the same entry for l9-conformance.
+            "Quantum-L9/l9-conformance",
             "Quantum-L9/l9-deploy",
         }
         self.assertEqual(qualified, relaxed)
@@ -1562,6 +1564,7 @@ class ShippedPolicyTests(unittest.TestCase):
                 "Quantum-L9/l9-ci-debt-resolver": ceilinged,
                 "Quantum-L9/l9-ci-sdk": scoped,
                 "Quantum-L9/l9-command-center": prepared,
+                "Quantum-L9/l9-conformance": ceilinged,
                 "Quantum-L9/l9-constellation-ingest": {"mode": "off"},
                 "Quantum-L9/l9-constellation-topology": {"mode": "off"},
                 "Quantum-L9/l9-deploy": ceilinged,

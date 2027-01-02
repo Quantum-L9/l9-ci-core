@@ -62,6 +62,11 @@
 			"test_phase": "pull_request",
 			"test_ceiling_seconds": 60
 		},
+		"Quantum-L9/l9-conformance": {
+			"mode": "on",
+			"full_suite": "nightly",
+			"test_phase": "pull_request"
+		},
 		"Quantum-L9/l9-constellation-ingest": {
 			"mode": "off"
 		},
