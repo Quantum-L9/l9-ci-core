@@ -1002,8 +1002,16 @@ the check was green.
 The repositories on 2027-01-01: Cursor-Governance, l9-ci-debt-intelligence, l9-ci-debt-resolver,
 l9-ci-sdk, l9-deploy and l9-semantic-compiler-engine; each other one from the day its entry is on.
 
+**Then the repository's own fast tests.** Behind the changed files come the tests that the
+repository's own `test-fast` names, and last the ones only the selection adds. Where a change
+reaches slow files outside `test-fast`, they no longer use up the limit first. The plugin reads the
+names from the arguments of pytest's own command, so this needs no setting. A command that names
+whole folders orders as before within them. Replay of l9-conformance's last merges on 2027-01-01,
+tests finished in 120 s: 34 became 573 and 572, 105 became 492, 163 and 180 became 357 and 356.
+
 **Limits.** Under pytest-xdist the order is a start order, since workers run side by side. xdist
-starts its larger groups first; from 3.8 on, that is off for a run with such tests. What the command
+starts its larger groups first; from 3.8 on, that is off for a run with always-run or changed tests. A
+run without any keeps it, so there the repository's own tests are not sure to come first. What the command
 runs before the selection (Cursor-Governance's quick set) still comes before them. A
 change whose selection could not be made at all runs the repository's own `test-fast`, and then no
 changed file is known or named.
