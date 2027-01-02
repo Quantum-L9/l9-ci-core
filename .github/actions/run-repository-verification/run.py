@@ -34,7 +34,9 @@ repository one: the mode is resolved from ``contract-policy.json`` shipped with
 this pinned action, keyed by the runner-supplied repository identity, and then
 from the live L9 member list (``semantics/repository_registry.yaml`` in
 Quantum-L9/.github): a repository the static projection does not list is still
-``required`` when the registry names it with ``lifecycle: current``. The
+``required`` when the registry's Foundation active scope
+(``active_l9_scope.members``, v3.69.0) names it and its lifecycle is
+``current``. The
 registry can only raise a repository to ``required``, never lower it; a
 registry that cannot be read or parsed fails the run as infrastructure (fail
 closed). ``migration`` (the default) tolerates an absent contract and admits
@@ -284,8 +286,18 @@ def _scalar(raw: str | None) -> str:
     return value
 
 
-def parse_registry_members(text: str) -> list[tuple[str, str]]:
-    """Return ``(owner/name, lifecycle)`` for every registry entry.
+def _parse_registry(
+    text: str, *, require_active_scope: bool
+) -> tuple[list[tuple[str, str, str]], list[str]]:
+    """Return ``((owner/name, lifecycle, id), active member ids)``.
+
+    The active member ids are the registry's ``active_l9_scope.members``
+    (v3.69.0). When ``require_active_scope`` is set they are validated
+    fail-closed against the entries; the enforcement readers set it, the
+    plain enumeration readers do not — enumerating lifecycles (the
+    dispatch runner, receipt reuse's drift key) is organization-current semantics,
+    not active-scope enforcement, and must keep working on any registry
+    this reader can parse.
 
     Standard library only: a strict reader for the registry's block-mapping
     shape, not a YAML parser. It validates the registry identity, then every
@@ -297,6 +309,7 @@ def parse_registry_members(text: str) -> list[tuple[str, str]]:
 
     top: dict[str, str] = {}
     entries: list[dict[str, str]] = []
+    active_members: list[str] = []
     section = ""
     nested = ""
     for number, line in enumerate(text.splitlines(), start=1):
@@ -309,6 +322,11 @@ def parse_registry_members(text: str) -> list[tuple[str, str]]:
                 continue
             section = match.group(3)
             top[section] = _scalar(match.group(4))
+            continue
+        if section == "active_l9_scope":
+            stripped = line.strip()
+            if stripped.startswith("- "):
+                active_members.append(_scalar(stripped[2:].strip()))
             continue
         if section != "repositories":
             continue
@@ -363,7 +381,49 @@ def parse_registry_members(text: str) -> list[tuple[str, str]]:
         if lifecycle not in REGISTRY_LIFECYCLES:
             raise RegistryError(f"{entry_id}: unknown lifecycle {lifecycle!r}")
         members.append((f"{owner}/{name}", lifecycle))
+    if require_active_scope:
+        if not active_members:
+            raise RegistryError(
+                "registry names no active_l9_scope.members; the Foundation active "
+                "scope (v3.69.0) is required"
+            )
+        if len(active_members) != len(set(active_members)):
+            raise RegistryError("active_l9_scope.members lists an id more than once")
+        lifecycle_by_id = {entry["id"]: entry.get("lifecycle", "") for entry in entries}
+        for member_id in active_members:
+            if member_id not in lifecycle_by_id:
+                raise RegistryError(
+                    f"active_l9_scope member {member_id!r} is not a registered id"
+                )
+            if lifecycle_by_id[member_id] != REGISTRY_REQUIRED_LIFECYCLE:
+                raise RegistryError(
+                    f"active_l9_scope member {member_id!r} is not lifecycle current"
+                )
+    members_with_ids = [
+        (coordinate, lifecycle, entry_id)
+        for (coordinate, lifecycle), entry_id in zip(
+            members, (e["id"] for e in entries)
+        )
+    ]
+    return members_with_ids, active_members
+
+
+def parse_registry_members(text: str) -> list[tuple[str, str]]:
+    """Return ``(owner/name, lifecycle)`` for every registry entry."""
+    members, _active = _parse_registry(text, require_active_scope=False)
+    return [(coordinate, lifecycle) for coordinate, lifecycle, _id in members]
+
+
+def parse_registry_entries(text: str) -> list[tuple[str, str, str]]:
+    """Return ``(owner/name, lifecycle, id)`` for every registry entry."""
+    members, _active = _parse_registry(text, require_active_scope=False)
     return members
+
+
+def parse_active_scope_members(text: str) -> list[str]:
+    """Return the validated ``active_l9_scope.members`` registry ids."""
+    _members, active = _parse_registry(text, require_active_scope=True)
+    return active
 
 
 def github_auth_env(token: str) -> dict[str, str]:
@@ -443,7 +503,7 @@ def fetch_live_registry(token: str = "") -> str:
 
 
 def registry_requires(repository: str, text: str) -> bool:
-    """True when the registry names ``repository`` with ``lifecycle: current``.
+    """True when the active scope names ``repository`` as lifecycle current.
 
     Registry coordinates are case-sensitive; the verifier's static list is
     matched case-insensitively, and so is this, so a case variant can never
@@ -451,9 +511,11 @@ def registry_requires(repository: str, text: str) -> bool:
     """
 
     wanted = repository.casefold()
+    active_ids = frozenset(parse_active_scope_members(text))
     return any(
         coordinate.casefold() == wanted and lifecycle == REGISTRY_REQUIRED_LIFECYCLE
-        for coordinate, lifecycle in parse_registry_members(text)
+        for coordinate, lifecycle, entry_id in parse_registry_entries(text)
+        if entry_id in active_ids
     )
 
 
@@ -1910,6 +1972,102 @@ def _unproven_changed_tests(
     return sentence
 
 
+#: The runners whose tests the selector cannot select, so a changed file of theirs runs only
+#: where the repository's own command names it.
+SCRIPT_TEST_RUNNERS = frozenset({"vitest", "node-test"})
+_SCRIPT_TEST = re.compile(r"[._-](?:test|spec)\.[cm]?[jt]sx?$")
+
+
+def _plan_script_tests(
+    workspace: Path, repository: str, base: str, record: dict[str, object]
+) -> None:
+    """Note the changed vitest or node:test files of a pull request, and what one that
+    does not run does to the check; nothing for a repository of another runner."""
+
+    if declared_test_runner(repository) not in SCRIPT_TEST_RUNNERS:
+        return
+    from analyze_receipt import exclusions_in
+
+    path = TEST_SCOPE_POLICY
+    entries = _scope_policy_entries(
+        path.name, _read_scope_policy(path)["repositories"]
+    ).items()
+    record[UNRUN_TESTS_KEY] = next(
+        (
+            entry[UNRUN_TESTS_KEY]
+            for name, entry in entries
+            if name.casefold() == repository.casefold()
+        ),
+        "named",
+    )
+    record["changed_script_tests"] = None
+    if not base:
+        return
+    try:
+        # A name that is not UTF-8, or a git that does not run, leaves the change unreadable.
+        printed = _run_contract_probe(
+            ["git", "-C", str(workspace), "diff", "--name-only", "-z", "--no-renames",
+             "--diff-filter=d", f"{base}...HEAD"],
+            capture_output=True,
+            check=True,
+            timeout=TEST_SCOPE_TIMEOUT_SECONDS,
+        ).stdout.decode("utf-8")  # fmt: skip
+    except (OSError, subprocess.SubprocessError, UnicodeDecodeError):
+        return
+    changed = [path for path in printed.split("\0") if _SCRIPT_TEST.search(path)]
+    declared = exclusions_in(CORE_PR_CLASSES.read_text(encoding="utf-8"), repository)[0]
+    folders = tuple(
+        glob.removesuffix("**")
+        for exclusion in declared
+        for glob in exclusion.paths
+        if glob.endswith("/**")
+    )
+    record["changed_script_tests"] = [
+        path for path in changed if not path.startswith(folders)
+    ]
+    record["changed_script_tests_excluded"] = [
+        path for path in changed if path.startswith(folders)
+    ]
+
+
+def _unrun_script_tests(record: dict[str, object], phase: str, workspace: Path) -> str:
+    """Name the changed vitest or node:test files that no session of ``phase`` proves.
+
+    The sentence that fails the phase, ``""`` unless the repository's entry says ``red``.
+    Core's reporter writes what ran; without a report nothing is proven.
+    """
+
+    if UNRUN_TESTS_KEY not in record:
+        return ""
+    changed = record["changed_script_tests"]
+    if isinstance(excluded := record.get("changed_script_tests_excluded"), list):
+        if excluded:
+            _name_changed_tests("the suite leaves out, as declared,", excluded)
+    if isinstance(changed, list):
+        unrun = [p for p in changed if always_run_unfinished(phase, [p], workspace)]
+        record["changed_script_tests_unrun"] = unrun
+        if not unrun:
+            return ""
+        if record[UNRUN_TESTS_KEY] != "red":
+            _name_changed_tests("did not run", unrun)
+            return ""
+        more = len(unrun) - UNFINISHED_NAMED
+        sentence = (
+            "changed test file(s) did not run here, so they are not passed: "
+            + ", ".join(unrun[:UNFINISHED_NAMED])
+            + (f" and {more} more" if more > 0 else "")
+        )
+    else:
+        sentence = "Core could not read which test files this change touches"
+        if record[UNRUN_TESTS_KEY] != "red":
+            _summary(f"pr-test-scope: {sentence}")
+            print(f"::notice title=Repository verification::{sentence}", flush=True)
+            return ""
+    _summary(f"pr-test-scope: {sentence}")
+    print(f"::error title=Repository verification::{sentence}", flush=True)
+    return sentence
+
+
 def _name_changed_tests(what: str, paths: Sequence[str]) -> None:
     """Say which changed test files this check proves nothing about."""
 
@@ -2042,7 +2200,9 @@ def run_reported_test_phase(
             if not nightly_past_budget or not stopped_without_failure(phase):
                 raise
             cut = _cut_always_run(record, error, workspace)
-            if sentence := _unproven_changed_tests(record, phase, workspace, error):
+            if sentence := _unproven_changed_tests(
+                record, phase, workspace, error
+            ) or _unrun_script_tests(record, phase, workspace):
                 error.tail.append(f"{sentence}\n")
                 cut = error
             if cut:
@@ -2054,7 +2214,9 @@ def run_reported_test_phase(
             record.pop("selection", None)
             record.update({"action": "full", "whole_suite": "nightly"})
         _require_always_run(record, phase, argv, workspace)
-        if sentence := _unproven_changed_tests(record, phase, workspace):
+        if sentence := _unproven_changed_tests(
+            record, phase, workspace
+        ) or _unrun_script_tests(record, phase, workspace):
             raise PhaseError(phase, argv, 1, [f"{sentence}\n"])
 
     directory = analyze_report_dir()
@@ -2217,6 +2379,12 @@ TEST_LIMITS = {
 }
 
 
+#: What a changed vitest or node:test file that did not run does to the check
+#: (docs/pr-test-scope.md, 2027-01-01): ``named`` in a notice (the default), or ``red``.
+UNRUN_TESTS_KEY = "unrun_changed_tests"
+UNRUN_TESTS = frozenset({"named", "red"})
+
+
 def test_limit(repository: str, key: str, path: Path | None = None) -> tuple[int, str]:
     """``repository``'s own limit ``key``, and what is wrong with the entry's value (``""``
     when nothing is).
@@ -2255,7 +2423,14 @@ def _scope_policy_entries(name: str, repositories: object) -> dict[str, dict[str
             not isinstance(entry, dict)
             or not {"mode"}
             <= set(entry)
-            <= {"mode", "relaxed", "full_suite", "test_phase", *TEST_LIMITS}
+            <= {
+                "mode",
+                "relaxed",
+                "full_suite",
+                "test_phase",
+                UNRUN_TESTS_KEY,
+                *TEST_LIMITS,
+            }
             or not isinstance(entry["mode"], str)
             or entry["mode"] not in TEST_SCOPE_MODES
         ):
@@ -2273,7 +2448,13 @@ def _scope_policy_entries(name: str, repositories: object) -> dict[str, dict[str
             raise ScopeUnavailable(
                 f"{name}: {repository} test_phase must be {TEST_PHASE_ON_PULL_REQUEST}"
             )
+        unrun = entry.get(UNRUN_TESTS_KEY, "named")
+        if not isinstance(unrun, str) or unrun not in UNRUN_TESTS:
+            raise ScopeUnavailable(
+                f"{name}: {repository} {UNRUN_TESTS_KEY} must be named or red"
+            )
         entries[str(repository)] = {
+            UNRUN_TESTS_KEY: unrun,
             "mode": str(entry["mode"]),
             "relaxed": relaxed,
             "full_suite": full_suite,
@@ -3058,7 +3239,12 @@ def plan_test_scope(
             # D6: the whole suite runs nightly. The merge group is scoped to
             # its own change on its merge commit; receipt reuse stays off.
             record["whole_suite"] = "nightly"
-        base = scope_base(event, environ, workspace)
+        base = ""
+        try:
+            base = scope_base(event, environ, workspace)
+        finally:
+            if mode == "on" and event not in FULL_SUITE_EVENTS:
+                _plan_script_tests(workspace, repository, base, record)
         # The default call is unchanged; only a repository whose relaxed
         # selection is activated, or whose pull requests test under Core's
         # ceiling, passes an option.
