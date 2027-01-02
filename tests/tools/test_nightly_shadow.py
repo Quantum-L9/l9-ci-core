@@ -1238,6 +1238,19 @@ class BindRunTests(unittest.TestCase):
         self.assertEqual((source["started_at"], source["completed_at"], source["run_head_sha"]),
                          (bound["started-at"], bound["completed-at"], self.HEAD))  # fmt: skip
 
+    def test_a_pull_request_run_binds_when_head_sha_is_the_merge_commit(self) -> None:
+        # GitHub reports a pull-request run's head_sha as the tested merge
+        # commit (run 53188206777, first hosted dispatch 2027-01-02): the
+        # revision is the head itself and a merge commit.
+        run = self.run_record(head_sha=self.MERGE)
+        bound = shadow.bind_run(run, self.MERGE, [self.MERGE, self.BASE, self.HEAD])  # fmt: skip
+        self.assertEqual(self.MERGE, bound["revision"])
+        # The identity form still refuses a non-merge head and a wrong base.
+        with self.assertRaises(shadow.InputError):
+            shadow.bind_run(run, self.MERGE, [self.MERGE, self.BASE])
+        with self.assertRaises(shadow.InputError):
+            shadow.bind_run(self.run_record(), self.HEAD, [self.HEAD, self.BASE])  # fmt: skip
+
     def test_a_revision_the_run_did_not_test_is_refused(self) -> None:
         for name, revision, parents in (
             ("the branch head", self.HEAD, [self.HEAD, self.BASE]),

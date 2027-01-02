@@ -956,9 +956,10 @@ def bind_run(
     git's record of ``revision`` (``parents``: ``git rev-list --parents -n 1``,
     the revision first). Refuses a run that is not a completed ``org-ci.yml``
     run, and a revision that run did not test: for a pull request the revision
-    must be a merge commit whose second parent is the run's head (a branch
-    head is never relabelled as the merge revision it was tested in); for a
-    merge group it is the run's head itself."""
+    must be a merge commit whose second parent is the run's head, or the run's
+    head itself when GitHub reports the tested merge commit as ``head_sha``
+    (a branch head is never relabelled as the merge revision it was tested
+    in); for a merge group it is the run's head itself."""
     if run.get("path") != RECEIPT_WORKFLOW:
         raise InputError(f"the run is not a {RECEIPT_WORKFLOW} run")
     if run.get("status") != "completed":
@@ -972,7 +973,13 @@ def bind_run(
     if not parents or parents[0] != revision:
         raise InputError("the parents given are not the revision's")
     if event == "pull_request":
-        if len(parents) != 3 or parents[2] != head:
+        # GitHub reports a pull-request run's head_sha as the tested merge
+        # commit (run 53188206777: head_sha is the merge commit itself), so
+        # the identity form binds too: revision == head, a merge commit.
+        # The branch-head form (second parent is the head) still binds, and
+        # a branch head is never relabelled as the merge revision.
+        identity = revision == head and len(parents) == 3
+        if not identity and not (len(parents) == 3 and parents[2] == head):
             raise InputError(
                 f"{revision} is not a merge commit of the run's head {head}"
             )
