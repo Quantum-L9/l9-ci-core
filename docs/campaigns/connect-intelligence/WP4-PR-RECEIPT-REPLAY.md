@@ -54,13 +54,35 @@ In every case the tested revision differs from the run's head: the receipt
 binds the merge commit, and naming the branch head instead yields revision
 drift, not a decision.
 
+## Hosted proof, 2027-01-02 (intelligence loop, first iteration)
+
+The workflow exists on the default branch, so `workflow_dispatch` can run it.
+Two dispatches against run `53188206777` failed at the bind step and exposed
+a real assumption gap: that run's `head_sha` is a single-parent commit, not
+the merge commit its receipt binds — the dispatcher must name the tested
+merge commit, and `bind_run` now also accepts the identity form (revision ==
+`head_sha` is itself a merge commit) that GitHub serves for some
+pull-request runs. Both refusals were correct behaviour, loudly reported;
+the fix is in `tools/nightly_shadow.py` with tests.
+
+The third dispatch, against this document's own subject (run `50400291270`,
+revision `e5157104031623a42cab1053212eb6e82aa0cdb1`), completed **success**
+(run `53235918627`, 2027-01-02T02:28Z) and reproduced the local result
+exactly: category `inconclusive-evidence`, `L9.CI.TESTS`
+`CONTROL_EVIDENCE_ERROR`, decision `INDETERMINATE` — the green job whose
+receipt collected 2,069 of 3,842 expected test identities does not
+demonstrate its tests. The full pipeline (bind, receipt download, SDK
+projection, Harness replay, Assurance decision) now runs hosted
+end-to-end; the artifact `l9-pr-receipt-shadow-50400291270-53235918627-1`
+carries the decision package.
+
 ## Not done
 
-- No hosted run of `pr-receipt-shadow.yml` yet: it exists only once this change
-  is on the default branch (`workflow_dispatch`). Its first dispatch against a
-  fresh pull request's run is the remaining operational proof.
 - No reviewer has acted on a routing yet, so "a better engineering action was
   taken" is unproven. If dispatches change no review, delete the workflow.
+  The hosted proof above is the precondition; the reviewer-action proof is
+  the next loop iteration, owned by whoever reviews the next routed pull
+  request.
 - The first replay used the tool's wall clock for the observation's times and
   was therefore not byte-identical across runs; the source now carries the
   run's own times. The fixtures in `tests/fixtures/nightly-shadow/pr-receipt-*`
