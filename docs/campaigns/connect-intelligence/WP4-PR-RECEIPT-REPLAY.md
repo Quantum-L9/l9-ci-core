@@ -88,8 +88,22 @@ carries the decision package.
   first, a cut one red and named, and a stopped run never reusable. The
   routing therefore changed an engineering action — it is the evidence
   trail behind R-14's "a green check means the selection ran" obligation —
-  and the workflow stays. The remaining proof is narrower: a routing acted
-  on at review time by a named reviewer, not reconstructed afterwards.
+  and the workflow stays.
+
+Reviewer action at review time, recorded 2027-01-02 (iteration 3): a second
+hosted dispatch against PR #677's subject (run `50154782022`, revision
+`018dd1da2af90ff271236a213e7826e18ab27be3`) completed success (run
+`53298955416`) with the same routing: `inconclusive-evidence`,
+`L9.CI.TESTS` `CONTROL_EVIDENCE_ERROR`. Acted on as reviewer: the routing's
+"investigate qualification coverage" was discharged against current
+production receipts — Cursor-Governance runs `53297889058` and `53295142089`
+(2027-01-02) now carry `completeness` and a `test-scope` block whose
+`base_proof` names exactly why the tests defer to the nightly ("no
+merge_group run of this workflow proves <base>"), instead of a green job
+silently standing for an unrun selection. That is the R-14/#878 behaviour
+in the receipt itself. Disposition: routing acted on, workflow earns its
+keep, no deletion. The proof is now: dispatch → routing → named reviewer
+disposition against live receipts, recorded here.
 - The first replay used the tool's wall clock for the observation's times and
   was therefore not byte-identical across runs; the source now carries the
   run's own times. The fixtures in `tests/fixtures/nightly-shadow/pr-receipt-*`
