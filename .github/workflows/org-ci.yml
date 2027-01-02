@@ -1492,7 +1492,7 @@ jobs:
           steps.biome_scope.outputs.applies == 'true'
           && (steps.biome_scope.outputs.scope == 'full' || steps.biome_scope.outputs.changed != '0')
         # CORE_ACTIONS_PIN — toolchain SSOT actions (#227 merge revision, AGENTS.md §18)
-        uses: Quantum-L9/l9-ci-core/.github/actions/install-biome@5376b9b01a844c15559584ac78e32fc905bbddaa
+        uses: Quantum-L9/l9-ci-core/.github/actions/install-biome@5ef497c2054f25ad6ebc2433b8814c56c9bc4019
 
       - name: Run Biome check (blocking)
         id: biome_check
@@ -2312,7 +2312,7 @@ jobs:
       - id: toolchain
         name: Report toolchain alignment (advisory)
         # CORE_ACTIONS_PIN — toolchain SSOT actions (#227 merge revision, AGENTS.md §18)
-        uses: Quantum-L9/l9-ci-core/.github/actions/check-toolchain-alignment@5376b9b01a844c15559584ac78e32fc905bbddaa
+        uses: Quantum-L9/l9-ci-core/.github/actions/check-toolchain-alignment@5ef497c2054f25ad6ebc2433b8814c56c9bc4019
 
       # CI-CLASS (AGENTS.md §59): the change's class, computed by Core's
       # tools/pr_class.py at this workflow's own revision from the base..head
@@ -2499,12 +2499,12 @@ jobs:
       - id: consumer
         name: Resolve optional consumer metadata
         # CORE_ACTIONS_PIN
-        uses: Quantum-L9/l9-ci-core/.github/actions/resolve-consumer-metadata@5376b9b01a844c15559584ac78e32fc905bbddaa
+        uses: Quantum-L9/l9-ci-core/.github/actions/resolve-consumer-metadata@5ef497c2054f25ad6ebc2433b8814c56c9bc4019
 
       - id: gov
         name: Resolve central governance
         # CORE_ACTIONS_PIN
-        uses: Quantum-L9/l9-ci-core/.github/actions/resolve-governance@5376b9b01a844c15559584ac78e32fc905bbddaa
+        uses: Quantum-L9/l9-ci-core/.github/actions/resolve-governance@5ef497c2054f25ad6ebc2433b8814c56c9bc4019
         with:
           profile: ${{ steps.runtime.outputs.profile }}
           provider: semgrep
@@ -2743,7 +2743,7 @@ jobs:
         # run of this pull request already passed (step receipt_reuse).
         if: steps.pr_class.outputs.lean != 'true' && steps.receipt_reuse.outputs.reused != 'true'
         # CORE_ACTIONS_PIN
-        uses: Quantum-L9/l9-ci-core/.github/actions/run-repository-verification@5376b9b01a844c15559584ac78e32fc905bbddaa
+        uses: Quantum-L9/l9-ci-core/.github/actions/run-repository-verification@5ef497c2054f25ad6ebc2433b8814c56c9bc4019
         with:
           workspace: .
           # AGENTS.md §27: held only by the registry snapshot and the composer
@@ -2841,6 +2841,7 @@ jobs:
           RECEIPT_REUSED: ${{ steps.receipt_reuse.outputs.reused }}
           RECEIPT_REUSE_SOURCE: ${{ steps.receipt_reuse.outputs.source-run-id }}
           RECEIPT_REUSE_DIGEST: ${{ steps.receipt_reuse.outputs.source-receipt-sha256 }}
+          RECEIPT_REUSE_STATEMENT: ${{ steps.receipt_reuse.outputs.statement }}
         run: |
           set -euo pipefail
           # RECEIPT-REUSE (AGENTS.md §76): accepted only when the reuse step
@@ -2848,8 +2849,8 @@ jobs:
           # ran; a run that verified is judged below as before.
           if [ "${RECEIPT_REUSED:-}" = "true" ] && [ -n "${RECEIPT_REUSE_SOURCE:-}" ] \
             && [ "${REPOSITORY_VERIFY_OUTCOME:-}" = "skipped" ] && [ -z "${REPOSITORY_VERIFY_STATUS:-}" ]; then
-            echo "Repository verification: reused (run ${RECEIPT_REUSE_SOURCE} passed this exact tree; receipt sha256:${RECEIPT_REUSE_DIGEST})"
-            echo "- Repository verification: \`reused\` from run ${RECEIPT_REUSE_SOURCE} (receipt sha256:${RECEIPT_REUSE_DIGEST}; RECEIPT-REUSE)" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+            echo "Repository verification: reused (run ${RECEIPT_REUSE_SOURCE} ${RECEIPT_REUSE_STATEMENT:-verified this exact tree}; receipt sha256:${RECEIPT_REUSE_DIGEST})"
+            echo "- Repository verification: \`reused\` from run ${RECEIPT_REUSE_SOURCE}, which ${RECEIPT_REUSE_STATEMENT:-verified this exact tree} (receipt sha256:${RECEIPT_REUSE_DIGEST}; RECEIPT-REUSE)" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
             exit 0
           fi
           # CI-CLASS (AGENTS.md §59): the one status a lean docs run carries.

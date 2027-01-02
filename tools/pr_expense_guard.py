@@ -3217,7 +3217,15 @@ def scope_mode(repository: str, policy: Path | None = None) -> str | None:
             # alone, so the judge only has to accept the key the action reads.
             or not {"mode"}
             <= set(entry)
-            <= {"mode", "relaxed", "full_suite", "test_phase", *_TEST_LIMITS}
+            <= {
+                "mode",
+                "relaxed",
+                "full_suite",
+                "test_phase",
+                "unrun_changed_tests",
+                *_TEST_LIMITS,
+            }
+            or entry.get("unrun_changed_tests", "named") not in ("named", "red")
             or not _are_test_limits(entry)
             or not _is_scope_mode(entry["mode"])
             or entry.get("relaxed", "shadow") not in ("shadow", "on")

@@ -88,6 +88,13 @@ class ShippedPolicyTests(unittest.TestCase):
     WIDENED = frozenset(
         {
             "Quantum-L9/l9-ci-debt-intelligence",
+            # 2027-01-01: the same entry for six public repositories.
+            "Quantum-L9/l9-assurance",
+            "Quantum-L9/l9-ci-debt-lsp",
+            "Quantum-L9/l9-harness",
+            "Quantum-L9/l9-node-template",
+            "Quantum-L9/l9-observability-core",
+            "Quantum-L9/l9-pr-repair",
             "Quantum-L9/l9-ci-debt-resolver",
             # 2027-01-01: the same entry for l9-conformance.
             "Quantum-L9/l9-conformance",
@@ -95,10 +102,37 @@ class ShippedPolicyTests(unittest.TestCase):
         }
     )
 
+    #: 2027-01-01: no pytest file, so Core cannot select; a pull request runs the whole
+    #: suite, and nothing stops it at a ceiling.
+    WHOLE = frozenset({"Quantum-L9/SEO-Bot"})
+
+    def test_a_repository_without_pytest_files_runs_its_whole_suite(self) -> None:
+        listed = json.loads(POLICY.read_text(encoding="utf-8"))["repositories"]
+        for name in sorted(self.WHOLE):
+            environ = {
+                "GITHUB_EVENT_NAME": "pull_request",
+                "L9_REPOSITORY_IDENTITY": name,
+            }
+            with (
+                self.subTest(repository=name),
+                unittest.mock.patch.dict(os.environ, environ),
+            ):
+                # ``full_suite: nightly`` would run its ``test-fast`` alone, and a
+                # broken test outside that list would stay green.
+                self.assertEqual(
+                    {"mode": "on", "test_phase": "pull_request"}, listed[name]
+                )
+                self.assertNotEqual("pytest", runner.declared_test_runner(name))
+                record = {"scope_mode": "on"}
+                self.assertEqual(
+                    ["make", "test"],
+                    runner.full_suite_argv("make-v2", "test-fast", record),
+                )
+
     def test_only_the_activated_repositories_test_on_their_pull_requests(self) -> None:
         # Core's own lanes are scoped in self-ci.yml: its suite is unittest, which
         # this action cannot scope.
-        activated = self.QUALIFIED | self.WIDENED
+        activated = self.QUALIFIED | self.WIDENED | self.WHOLE
         listed = json.loads(POLICY.read_text(encoding="utf-8"))["repositories"]
         for repository in {*listed, "Quantum-L9/unlisted"}:
             with self.subTest(repository=repository):
@@ -116,7 +150,8 @@ class ShippedPolicyTests(unittest.TestCase):
                 repository in self.QUALIFIED, runner.test_scope_relaxed(repository)
             )
             self.assertEqual(
-                120, runner.pull_request_test_budget(repository, "pull_request")
+                None if repository in self.WHOLE else 120,
+                runner.pull_request_test_budget(repository, "pull_request"),
             )
 
     def test_the_widened_repositories_declare_exactly_the_ceilinged_test_phase(
@@ -650,6 +685,7 @@ class ReceiptTests(unittest.TestCase):
         action: str = "nightly",
         test_phase: str | None = None,
         validate: dict[str, object] | None = None,
+        tests: dict[str, object] | None = None,
     ) -> dict[str, Any]:
         """The receipt the writer builds for a judged event's records, as run
         51172998087 left them: no test phase, a ``nightly`` scope. Core's
@@ -684,6 +720,11 @@ class ReceiptTests(unittest.TestCase):
         ]
         # ``validate``: what the runner recorded for a phase stopped at its ceiling.
         phases[1].update(validate or {})
+        if tests is not None:
+            # A test phase that began: the runner lists it, whatever became of it.
+            phases.append({"phase": "test-fast", "report": "plugin", **tests})
+            scope.update(phase="test-fast", **tests)
+            (report / receipt.SCOPE_RECORD_FILE).write_text(json.dumps(scope), "utf-8")
         (report / receipt.PHASES_RECORD_FILE).write_text(json.dumps(phases), "utf-8")
         session = {
             "schema": receipt.SESSION_SCHEMAS[-1],
@@ -794,6 +835,26 @@ class ReceiptTests(unittest.TestCase):
                         receipt.validate,
                         tests_deferred=True,  # type: ignore[arg-type]
                     )
+
+    def test_a_run_whose_tests_were_stopped_is_never_reused(self) -> None:
+        # Cursor-Governance#2553 reused run 53133886087, stopped with 69 selected tests
+        # never run, as one that had passed. A stop rewrites the scope record to
+        # `nightly`, as a phase left to the nightly by declaration has it.
+        stopped = {
+            "phase_status": "not_run",
+            "stopped": {"ceiling_seconds": 120, "elapsed_seconds": 122.0,
+                        "passed": 1029, "not_run": 69},
+        }  # fmt: skip
+        built = self.built("nightly", tests=stopped)
+        self.assertEqual([], receipt.validate(built))
+        self.assertEqual("nightly", built["selected_suite"]["action"])
+        self.assertEqual("incomplete", built["verdict"]["result"])
+        self.assertTrue(reuse._only_tests_deferred(self.built("nightly")))
+        self.assertFalse(reuse._only_tests_deferred(built))
+        with self.assertRaisesRegex(reuse.ReuseRefused, "verdict is not pass"):
+            reuse.check_pass(
+                built, {}, None, receipt.validate, tests_deferred=True  # type: ignore[arg-type]
+            )  # fmt: skip
 
     def test_a_stopped_validate_never_hides_a_failure(self) -> None:
         built = self.built("full", validate=self.STOPPED)

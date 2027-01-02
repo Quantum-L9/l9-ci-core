@@ -118,6 +118,8 @@ UNIT_TEST_MODULES := \
 	tests/actions/test_install_semgrep.py \
 	tests/actions/test_pr_always_run.py \
 	tests/actions/test_pr_always_run_green.py \
+	tests/actions/test_pr_changed_tests_first.py \
+	tests/actions/test_pr_unrun_script_tests.py \
 	tests/actions/test_report_plugin_deselected_files.py \
 	tests/actions/test_repository_verification_event_context.py \
 	tests/actions/test_run_biome_check.py \

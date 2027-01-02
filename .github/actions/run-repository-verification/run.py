@@ -34,7 +34,9 @@ repository one: the mode is resolved from ``contract-policy.json`` shipped with
 this pinned action, keyed by the runner-supplied repository identity, and then
 from the live L9 member list (``semantics/repository_registry.yaml`` in
 Quantum-L9/.github): a repository the static projection does not list is still
-``required`` when the registry names it with ``lifecycle: current``. The
+``required`` when the registry's Foundation active scope
+(``active_l9_scope.members``, v3.69.0) names it and its lifecycle is
+``current``. The
 registry can only raise a repository to ``required``, never lower it; a
 registry that cannot be read or parsed fails the run as infrastructure (fail
 closed). ``migration`` (the default) tolerates an absent contract and admits
@@ -92,6 +94,7 @@ import collections
 import contextlib
 import functools
 import json
+import math
 import os
 import re
 import signal
@@ -283,8 +286,18 @@ def _scalar(raw: str | None) -> str:
     return value
 
 
-def parse_registry_members(text: str) -> list[tuple[str, str]]:
-    """Return ``(owner/name, lifecycle)`` for every registry entry.
+def _parse_registry(
+    text: str, *, require_active_scope: bool
+) -> tuple[list[tuple[str, str, str]], list[str]]:
+    """Return ``((owner/name, lifecycle, id), active member ids)``.
+
+    The active member ids are the registry's ``active_l9_scope.members``
+    (v3.69.0). When ``require_active_scope`` is set they are validated
+    fail-closed against the entries; the enforcement readers set it, the
+    plain enumeration readers do not — enumerating lifecycles (the
+    dispatch runner, receipt reuse's drift key) is organization-current semantics,
+    not active-scope enforcement, and must keep working on any registry
+    this reader can parse.
 
     Standard library only: a strict reader for the registry's block-mapping
     shape, not a YAML parser. It validates the registry identity, then every
@@ -296,6 +309,7 @@ def parse_registry_members(text: str) -> list[tuple[str, str]]:
 
     top: dict[str, str] = {}
     entries: list[dict[str, str]] = []
+    active_members: list[str] = []
     section = ""
     nested = ""
     for number, line in enumerate(text.splitlines(), start=1):
@@ -308,6 +322,11 @@ def parse_registry_members(text: str) -> list[tuple[str, str]]:
                 continue
             section = match.group(3)
             top[section] = _scalar(match.group(4))
+            continue
+        if section == "active_l9_scope":
+            stripped = line.strip()
+            if stripped.startswith("- "):
+                active_members.append(_scalar(stripped[2:].strip()))
             continue
         if section != "repositories":
             continue
@@ -362,7 +381,49 @@ def parse_registry_members(text: str) -> list[tuple[str, str]]:
         if lifecycle not in REGISTRY_LIFECYCLES:
             raise RegistryError(f"{entry_id}: unknown lifecycle {lifecycle!r}")
         members.append((f"{owner}/{name}", lifecycle))
+    if require_active_scope:
+        if not active_members:
+            raise RegistryError(
+                "registry names no active_l9_scope.members; the Foundation active "
+                "scope (v3.69.0) is required"
+            )
+        if len(active_members) != len(set(active_members)):
+            raise RegistryError("active_l9_scope.members lists an id more than once")
+        lifecycle_by_id = {entry["id"]: entry.get("lifecycle", "") for entry in entries}
+        for member_id in active_members:
+            if member_id not in lifecycle_by_id:
+                raise RegistryError(
+                    f"active_l9_scope member {member_id!r} is not a registered id"
+                )
+            if lifecycle_by_id[member_id] != REGISTRY_REQUIRED_LIFECYCLE:
+                raise RegistryError(
+                    f"active_l9_scope member {member_id!r} is not lifecycle current"
+                )
+    members_with_ids = [
+        (coordinate, lifecycle, entry_id)
+        for (coordinate, lifecycle), entry_id in zip(
+            members, (e["id"] for e in entries)
+        )
+    ]
+    return members_with_ids, active_members
+
+
+def parse_registry_members(text: str) -> list[tuple[str, str]]:
+    """Return ``(owner/name, lifecycle)`` for every registry entry."""
+    members, _active = _parse_registry(text, require_active_scope=False)
+    return [(coordinate, lifecycle) for coordinate, lifecycle, _id in members]
+
+
+def parse_registry_entries(text: str) -> list[tuple[str, str, str]]:
+    """Return ``(owner/name, lifecycle, id)`` for every registry entry."""
+    members, _active = _parse_registry(text, require_active_scope=False)
     return members
+
+
+def parse_active_scope_members(text: str) -> list[str]:
+    """Return the validated ``active_l9_scope.members`` registry ids."""
+    _members, active = _parse_registry(text, require_active_scope=True)
+    return active
 
 
 def github_auth_env(token: str) -> dict[str, str]:
@@ -442,7 +503,7 @@ def fetch_live_registry(token: str = "") -> str:
 
 
 def registry_requires(repository: str, text: str) -> bool:
-    """True when the registry names ``repository`` with ``lifecycle: current``.
+    """True when the active scope names ``repository`` as lifecycle current.
 
     Registry coordinates are case-sensitive; the verifier's static list is
     matched case-insensitively, and so is this, so a case variant can never
@@ -450,9 +511,11 @@ def registry_requires(repository: str, text: str) -> bool:
     """
 
     wanted = repository.casefold()
+    active_ids = frozenset(parse_active_scope_members(text))
     return any(
         coordinate.casefold() == wanted and lifecycle == REGISTRY_REQUIRED_LIFECYCLE
-        for coordinate, lifecycle in parse_registry_members(text)
+        for coordinate, lifecycle, entry_id in parse_registry_entries(text)
+        if entry_id in active_ids
     )
 
 
@@ -1210,9 +1273,12 @@ REPORT_PLUGIN = "l9_analyze_report"
 REPORT_PLUGIN_DIR = Path(__file__).resolve().parent / "pytest_report"
 REPORT_PLUGIN_PTH = "l9-analyze-report.pth"
 REPORT_ENV = "L9_ANALYZE_REPORT"
-#: Per-file test seconds, beside the session lines, on no judged event: record
-#: only, for the test-order shadow (docs/pr-test-scope.md, 2026-12-29).
+#: Per-file test seconds, beside the session lines. On no judged event: record only,
+#: for the test-order shadow (docs/pr-test-scope.md, 2026-12-29). On a pull request
+#: that changes tests: how long a cut one needs (:func:`_unproven_changed_tests`).
 FILE_SECONDS_ENV = "L9_ANALYZE_FILE_SECONDS"
+#: The test files whose tests run before every other, for the report plugin.
+TESTS_FIRST_ENV = "L9_ANALYZE_TESTS_FIRST"
 PLUGINS_ENV = "PYTEST_PLUGINS"
 # CORE-COV (docs/campaigns/cg-drain-12-16/lanes/CORE-COV.md): the final test
 # phase of a repository that uses pytest-cov writes Cobertura XML from that same
@@ -1302,7 +1368,7 @@ def reset_analyze_report() -> None:
                 entry.name
                 in (PHASES_RECORD_FILE, SCOPE_RECORD_FILE, EXTERNAL_RECORD_FILE)
                 or (
-                    entry.name.startswith("pytest-sessions-")
+                    entry.name.startswith(("pytest-sessions-", "pytest-file-seconds-"))
                     and entry.name.endswith((".jsonl", ".open", ".ending"))
                 )
             ):
@@ -1781,6 +1847,239 @@ def _require_always_run(
         raise PhaseError(phase, argv, 1, [f"{sentence}\n"])
 
 
+def _seconds(phase: str) -> tuple[dict[str, float], dict[str, list[float]]]:
+    """By test file: the seconds of its finished tests, and what each test that had not
+    ended had already run. Both are empty when unknown."""
+
+    spent: dict[str, float] = {}
+    running: dict[str, list[float]] = {}
+    directory = analyze_report_dir()
+    if directory is None:
+        return spent, running
+    try:
+        text = (directory / file_seconds_file(phase)).read_text(encoding="utf-8")
+        for line in map(json.loads, text.splitlines()):
+            for name, seconds in line["files"].items():
+                spent[name] = spent.get(name, 0.0) + float(seconds)
+            for name, each in line.get("running", {}).items():
+                running.setdefault(name, []).extend(map(float, each))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return {}, {}
+    return spent, running
+
+
+def _time_needed(path: str, left: int, phase: str, error: PhaseBudgetExceeded) -> str:
+    """What a changed test file that was cut needs, and who acts on it.
+
+    Never less than one of its tests had already run when the stop came.
+    """
+
+    spent, running = _seconds(phase)
+    own, cut = spent.get(path, 0.0), running.get(path, [])
+    longest = max(cut, default=0.0)
+    if longest * 2 >= error.budget:
+        return (
+            f"one test alone had run {math.ceil(longest)} s, so it needs at least that; "
+            "its owner makes that test faster, a split does not help"
+        )
+    items: set[str] = set()
+    for session in _stopped_sessions(phase) or []:
+        listed = session.get("items")
+        items.update(map(str, listed if isinstance(listed, list) else []))
+    total = sum(item.startswith(f"{path}::") for item in items)
+    # Workers run side by side: the run did this many test seconds a second.
+    done = sum(spent.values()) + sum(map(sum, running.values()))
+    speed = max(1.0, done / max(error.elapsed, 1.0))
+    least = max(longest, (own + sum(cut)) / speed)
+    guess = own * total / (total - left) / speed if total > left > 0 else 0.0
+    needed = math.ceil(least) if least >= guess else round(guess)
+    if max(least, guess) < 1:
+        if total and total == left:
+            return "none of its tests finished, so how long it needs is unknown"
+        return "how long it needs is unknown"
+    what = f"{'at least' if least >= guess else 'about'} {needed} s"
+    if needed > error.budget:
+        return f"this file alone needs {what}; its owner splits it"
+    return f"it needs {what} and did not get them before the limit"
+
+
+def _holds_a_test(workspace: Path, path: str) -> bool:
+    """Whether the file may hold a test; only one that names none is said not to."""
+
+    try:
+        text = (workspace / path).read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return True
+    return re.search(r"def test|Test", text) is not None
+
+
+def _unproven_changed_tests(
+    record: dict[str, object],
+    phase: str,
+    workspace: Path,
+    error: PhaseBudgetExceeded | None = None,
+) -> str:
+    """The sentence that fails ``phase`` for the test files the change itself touches,
+    ``""`` when each ran to its end.
+
+    One a stop cut (``error``) is not a passed one, and the nightly's answer comes after
+    the merge. A file that ran no test in a phase that ended green holds none its own
+    options run: it is named, and fails nothing.
+    """
+
+    changed = record.get("changed_tests")
+    if not isinstance(changed, list):
+        return ""
+    cut: list[str] = []
+    empty: list[str] = []
+    unfinished: list[str] = []
+    directory = analyze_report_dir()
+    silent = directory is not None and any(
+        directory.glob(f"{phase_report_file(phase)}.*.open")
+    )
+    for path in changed:
+        left = always_run_unfinished(phase, [path], workspace)
+        if not left:
+            continue
+        if left == [path] and error is None and silent:
+            unfinished += left
+            cut.append(f"{path} (a pytest ended without saying what it ran)")
+            continue
+        if left == [path] and (error is None or not _holds_a_test(workspace, path)):
+            empty.append(path)
+            continue
+        unfinished += left
+        detail = "" if left == [path] else f"{len(left)} of its tests did not finish; "
+        if error is None:
+            cut.append(f"{path} ({detail.removesuffix('; ')})")
+        else:
+            count = 0 if left == [path] else len(left)
+            cut.append(f"{path} ({detail}{_time_needed(path, count, phase, error)})")
+    record["changed_tests_unfinished"] = unfinished
+    if empty:
+        _name_changed_tests("ran no test", empty)
+    if not cut:
+        return ""
+    when = f" before the {error.budget} s limit" if error is not None else ""
+    more = len(cut) - UNFINISHED_NAMED
+    sentence = (
+        f"changed test file(s) did not finish{when}, so they are not passed: "
+        + ", ".join(cut[:UNFINISHED_NAMED])
+        + (f" and {more} more" if more > 0 else "")
+    )
+    _summary(f"pr-test-scope: {sentence}")
+    print(f"::error title=Repository verification::{sentence}", flush=True)
+    return sentence
+
+
+#: The runners whose tests the selector cannot select, so a changed file of theirs runs only
+#: where the repository's own command names it.
+SCRIPT_TEST_RUNNERS = frozenset({"vitest", "node-test"})
+_SCRIPT_TEST = re.compile(r"[._-](?:test|spec)\.[cm]?[jt]sx?$")
+
+
+def _plan_script_tests(
+    workspace: Path, repository: str, base: str, record: dict[str, object]
+) -> None:
+    """Note the changed vitest or node:test files of a pull request, and what one that
+    does not run does to the check; nothing for a repository of another runner."""
+
+    if declared_test_runner(repository) not in SCRIPT_TEST_RUNNERS:
+        return
+    from analyze_receipt import exclusions_in
+
+    path = TEST_SCOPE_POLICY
+    entries = _scope_policy_entries(
+        path.name, _read_scope_policy(path)["repositories"]
+    ).items()
+    record[UNRUN_TESTS_KEY] = next(
+        (
+            entry[UNRUN_TESTS_KEY]
+            for name, entry in entries
+            if name.casefold() == repository.casefold()
+        ),
+        "named",
+    )
+    record["changed_script_tests"] = None
+    if not base:
+        return
+    try:
+        # A name that is not UTF-8, or a git that does not run, leaves the change unreadable.
+        printed = _run_contract_probe(
+            ["git", "-C", str(workspace), "diff", "--name-only", "-z", "--no-renames",
+             "--diff-filter=d", f"{base}...HEAD"],
+            capture_output=True,
+            check=True,
+            timeout=TEST_SCOPE_TIMEOUT_SECONDS,
+        ).stdout.decode("utf-8")  # fmt: skip
+    except (OSError, subprocess.SubprocessError, UnicodeDecodeError):
+        return
+    changed = [path for path in printed.split("\0") if _SCRIPT_TEST.search(path)]
+    declared = exclusions_in(CORE_PR_CLASSES.read_text(encoding="utf-8"), repository)[0]
+    folders = tuple(
+        glob.removesuffix("**")
+        for exclusion in declared
+        for glob in exclusion.paths
+        if glob.endswith("/**")
+    )
+    record["changed_script_tests"] = [
+        path for path in changed if not path.startswith(folders)
+    ]
+    record["changed_script_tests_excluded"] = [
+        path for path in changed if path.startswith(folders)
+    ]
+
+
+def _unrun_script_tests(record: dict[str, object], phase: str, workspace: Path) -> str:
+    """Name the changed vitest or node:test files that no session of ``phase`` proves.
+
+    The sentence that fails the phase, ``""`` unless the repository's entry says ``red``.
+    Core's reporter writes what ran; without a report nothing is proven.
+    """
+
+    if UNRUN_TESTS_KEY not in record:
+        return ""
+    changed = record["changed_script_tests"]
+    if isinstance(excluded := record.get("changed_script_tests_excluded"), list):
+        if excluded:
+            _name_changed_tests("the suite leaves out, as declared,", excluded)
+    if isinstance(changed, list):
+        unrun = [p for p in changed if always_run_unfinished(phase, [p], workspace)]
+        record["changed_script_tests_unrun"] = unrun
+        if not unrun:
+            return ""
+        if record[UNRUN_TESTS_KEY] != "red":
+            _name_changed_tests("did not run", unrun)
+            return ""
+        more = len(unrun) - UNFINISHED_NAMED
+        sentence = (
+            "changed test file(s) did not run here, so they are not passed: "
+            + ", ".join(unrun[:UNFINISHED_NAMED])
+            + (f" and {more} more" if more > 0 else "")
+        )
+    else:
+        sentence = "Core could not read which test files this change touches"
+        if record[UNRUN_TESTS_KEY] != "red":
+            _summary(f"pr-test-scope: {sentence}")
+            print(f"::notice title=Repository verification::{sentence}", flush=True)
+            return ""
+    _summary(f"pr-test-scope: {sentence}")
+    print(f"::error title=Repository verification::{sentence}", flush=True)
+    return sentence
+
+
+def _name_changed_tests(what: str, paths: Sequence[str]) -> None:
+    """Say which changed test files this check proves nothing about."""
+
+    named = ", ".join(paths[:UNFINISHED_NAMED])
+    more = len(paths) - UNFINISHED_NAMED
+    sentence = f"changed test file(s) that {what} here: {named}" + (
+        f" and {more} more" if more > 0 else ""
+    )
+    _summary(f"pr-test-scope: {sentence}")
+    print(f"::notice title=Repository verification::{sentence}", flush=True)
+
+
 def run_ceilinged_phase(
     phase: str,
     argv: list[str],
@@ -1900,7 +2199,13 @@ def run_reported_test_phase(
         except PhaseBudgetExceeded as error:
             if not nightly_past_budget or not stopped_without_failure(phase):
                 raise
-            if cut := _cut_always_run(record, error, workspace):
+            cut = _cut_always_run(record, error, workspace)
+            if sentence := _unproven_changed_tests(
+                record, phase, workspace, error
+            ) or _unrun_script_tests(record, phase, workspace):
+                error.tail.append(f"{sentence}\n")
+                cut = error
+            if cut:
                 raise cut from None
             _leave_to_nightly(record, error)
             return
@@ -1909,9 +2214,30 @@ def run_reported_test_phase(
             record.pop("selection", None)
             record.update({"action": "full", "whole_suite": "nightly"})
         _require_always_run(record, phase, argv, workspace)
+        if sentence := _unproven_changed_tests(
+            record, phase, workspace
+        ) or _unrun_script_tests(record, phase, workspace):
+            raise PhaseError(phase, argv, 1, [f"{sentence}\n"])
 
+    directory = analyze_report_dir()
+    timed = (
+        _phase_environment(FILE_SECONDS_ENV, str(directory / file_seconds_file(phase)))
+        if record.get("changed_tests") and directory is not None
+        else contextlib.nullcontext()
+    )
+    ahead = [
+        str((workspace / path).resolve())
+        for key in ("always_run", "changed_tests")
+        if isinstance(paths := record.get(key), list)
+        for path in paths
+    ]
+    ordered = (
+        _phase_environment(TESTS_FIRST_ENV, json.dumps(ahead))
+        if ahead
+        else contextlib.nullcontext()
+    )
     try:
-        with _coverage_environment(workspace):
+        with timed, ordered, _coverage_environment(workspace):
             run_reported_phase(phase, run, record, workspace)
         if (scope[0] == "none" or record.get("action") == "nightly") and record.get(
             "phase_status"
@@ -2053,6 +2379,12 @@ TEST_LIMITS = {
 }
 
 
+#: What a changed vitest or node:test file that did not run does to the check
+#: (docs/pr-test-scope.md, 2027-01-01): ``named`` in a notice (the default), or ``red``.
+UNRUN_TESTS_KEY = "unrun_changed_tests"
+UNRUN_TESTS = frozenset({"named", "red"})
+
+
 def test_limit(repository: str, key: str, path: Path | None = None) -> tuple[int, str]:
     """``repository``'s own limit ``key``, and what is wrong with the entry's value (``""``
     when nothing is).
@@ -2091,7 +2423,14 @@ def _scope_policy_entries(name: str, repositories: object) -> dict[str, dict[str
             not isinstance(entry, dict)
             or not {"mode"}
             <= set(entry)
-            <= {"mode", "relaxed", "full_suite", "test_phase", *TEST_LIMITS}
+            <= {
+                "mode",
+                "relaxed",
+                "full_suite",
+                "test_phase",
+                UNRUN_TESTS_KEY,
+                *TEST_LIMITS,
+            }
             or not isinstance(entry["mode"], str)
             or entry["mode"] not in TEST_SCOPE_MODES
         ):
@@ -2109,7 +2448,13 @@ def _scope_policy_entries(name: str, repositories: object) -> dict[str, dict[str
             raise ScopeUnavailable(
                 f"{name}: {repository} test_phase must be {TEST_PHASE_ON_PULL_REQUEST}"
             )
+        unrun = entry.get(UNRUN_TESTS_KEY, "named")
+        if not isinstance(unrun, str) or unrun not in UNRUN_TESTS:
+            raise ScopeUnavailable(
+                f"{name}: {repository} {UNRUN_TESTS_KEY} must be named or red"
+            )
         entries[str(repository)] = {
+            UNRUN_TESTS_KEY: unrun,
             "mode": str(entry["mode"]),
             "relaxed": relaxed,
             "full_suite": full_suite,
@@ -2374,6 +2719,7 @@ def compute_test_scope(
     max_files: int | None = None,
     folders: Sequence[str] = (),
     always_run: Sequence[str] = (),
+    changed_first: bool = False,
 ) -> dict[str, object]:
     """Run ``tools/pr_test_scope.py`` against the checked-out revision.
 
@@ -2415,6 +2761,7 @@ def compute_test_scope(
                 *(["--max-files", str(max_files)] if max_files else []),
                 *(f"--excluded-folder={folder}" for folder in folders),
                 *(f"--always-run={path}" for path in always_run),
+                *(["--changed-first"] if changed_first else []),
             ],
             capture_output=True,
             text=True,
@@ -2770,7 +3117,9 @@ def always_run_unfinished(
     """What a phase did not prove of the always-run files: the tests no session reported,
     or the file where no session says which tests it holds.
 
-    A file is proven when one session both selected it and reported every test of it. A
+    A file is proven when its sessions reported every test of it that any of them selected,
+    and no stop cut the end of one: a later session that was cut is not excused by an
+    earlier one that selected less. A
     session names its tests from its own rootdir, so a pytest that a test starts
     elsewhere never proves a file of the same name.
     """
@@ -2791,18 +3140,21 @@ def always_run_unfinished(
 
     unfinished: list[str] = []
     for path in always_run:
-        cut = [path]
+        held: dict[str, None] = {}
+        proven: set[str] = set()
         for session in _stopped_sessions(phase) or []:
             outcomes = session.get("outcomes")
             left = outcomes.get("unreported") if isinstance(outcomes, dict) else None
             root = session.get("rootdir")
             selected = of(path, session.get("items"), root)
             unreported = of(path, left, root)
-            if selected and unreported is not None:
-                cut = unreported
-                if not cut:
-                    break
-        unfinished += cut
+            unended = of(path, session.get("unended", []), root)
+            held.update(dict.fromkeys(selected or []))
+            if selected and unreported is not None and unended is not None:
+                proven.update(set(selected) - {*unreported, *unended})
+        unfinished += [ident for ident in held if ident not in proven] or (
+            [] if held else [path]
+        )
     return unfinished
 
 
@@ -2887,7 +3239,12 @@ def plan_test_scope(
             # D6: the whole suite runs nightly. The merge group is scoped to
             # its own change on its merge commit; receipt reuse stays off.
             record["whole_suite"] = "nightly"
-        base = scope_base(event, environ, workspace)
+        base = ""
+        try:
+            base = scope_base(event, environ, workspace)
+        finally:
+            if mode == "on" and event not in FULL_SUITE_EVENTS:
+                _plan_script_tests(workspace, repository, base, record)
         # The default call is unchanged; only a repository whose relaxed
         # selection is activated, or whose pull requests test under Core's
         # ceiling, passes an option.
@@ -2904,6 +3261,7 @@ def plan_test_scope(
                 every["folders"] = folders
             if always_run:
                 every["always_run"] = record["always_run"] = list(always_run)
+            every["changed_first"] = True
             options.update(every)
         decision = compute_test_scope(workspace, base, **options)
     except ScopeUnavailable as error:
@@ -2926,6 +3284,11 @@ def plan_test_scope(
     count = len(selected) if isinstance(selected, list) else 0
     record.update({"reason": reason, "selected_files": count, "total_files": total})
     _record_shadow(decision, record)
+    if changed_tests := decision.get("changed_tests"):
+        record["changed_tests"] = changed_tests
+    if isinstance(left := decision.get("changed_tests_left"), list) and left:
+        record["changed_tests_left"] = left
+        _name_changed_tests("the selection left to the nightly", left)
     if isinstance(selected, list) and all(isinstance(path, str) for path in selected):
         # The receipt restricts the expected test set to exactly these files.
         record["selected_paths"] = sorted(selected)
@@ -3193,6 +3556,8 @@ def run_v2(workspace: Path, facade: str = "make-v1", budget: int | None = None) 
     os.environ.pop(COVERAGE_ENV, None)
     # And L9_ANALYZE_FILE_SECONDS: only _report_environment sets it.
     os.environ.pop(FILE_SECONDS_ENV, None)
+    # And L9_ANALYZE_TESTS_FIRST: only the final test phase sets it.
+    os.environ.pop(TESTS_FIRST_ENV, None)
     event_name = os.environ.get("GITHUB_EVENT_NAME", "").strip()
     repository = os.environ.get("L9_REPOSITORY_IDENTITY", "").strip()
     bounded = None if budget is None else budgeted_phase(facade, event_name, repository)
